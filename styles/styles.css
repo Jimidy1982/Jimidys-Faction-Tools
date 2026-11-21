@@ -96,6 +96,14 @@ header.app-site-header .app-site-header-title {
     min-width: 0;
 }
 
+header.app-site-header .app-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
 /* Torn forum — feedback & suggestions (subtle pulse; disabled when user prefers reduced motion) */
 .app-header-feedback-link {
     flex-shrink: 0;
@@ -112,6 +120,41 @@ header.app-site-header .app-site-header-title {
     white-space: nowrap;
     transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
     animation: app-header-feedback-soft-pulse 2.8s ease-in-out infinite;
+}
+
+.app-header-discord-link {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #fff;
+    text-decoration: none;
+    border: 1px solid #5865f2;
+    border-radius: 6px;
+    background: #5865f2;
+    white-space: nowrap;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.app-header-discord-logo {
+    width: 1.05rem;
+    height: 1.05rem;
+    display: block;
+    flex-shrink: 0;
+}
+
+.app-header-discord-link:hover {
+    background: #4752c4;
+    border-color: #4752c4;
+    color: #fff;
+}
+
+.app-header-discord-link:focus-visible {
+    outline: 2px solid #5865f2;
+    outline-offset: 3px;
 }
 
 .app-header-feedback-link:hover {
@@ -5168,6 +5211,102 @@ th small {
     background-color: var(--secondary-color);
 }
 
+.admin-table-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.admin-vip-sort-th {
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.admin-vip-sort-th:hover,
+.admin-vip-sort-th:focus {
+    color: #fff;
+    outline: none;
+}
+
+.admin-vip-sort-th.is-sorted {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.admin-vip-sort-arrow {
+    display: inline-block;
+    min-width: 0.9em;
+    margin-left: 4px;
+    font-size: 0.7em;
+}
+
+.admin-table .admin-vip-edit-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+.admin-vip-toolbar {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.admin-vip-filter-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+.admin-vip-filter-label {
+    font-size: 0.9em;
+    color: var(--accent-color);
+}
+
+.admin-vip-filter {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    max-width: 280px;
+    padding: 8px 10px;
+    background: var(--primary-color);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--text-color);
+    font-size: 0.95rem;
+}
+
+.admin-usage-graph-wrap {
+    position: relative;
+    height: 400px;
+    background-color: var(--primary-color);
+    border-radius: 8px;
+    padding: 20px;
+}
+
+.admin-time-period-bar {
+    margin-bottom: 15px;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.app-modal-help {
+    margin: -4px 0 12px;
+    font-size: 0.8em;
+    color: #888;
+    line-height: 1.45;
+}
+
+.app-modal-body .app-modal-input.app-modal-input-wide {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+}
+
 .admin-vip-history-btn {
     margin-left: 6px;
     padding: 2px 6px;
@@ -5234,16 +5373,19 @@ th small {
     background: rgba(0, 0, 0, 0.6);
     z-index: 10050; /* above admin / mobile nav so VIP add-player modal is visible */
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
     padding: 20px;
+    overflow-y: auto;
 }
 .app-modal {
     background: var(--secondary-color, #1e1e1e);
     border: 1px solid var(--border-color, #444);
     border-radius: 8px;
-    max-width: 420px;
+    max-width: min(420px, calc(100vw - 24px));
     width: 100%;
+    min-width: 0;
+    margin: auto;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
 }
 /* VIP info dialog: must follow .app-modal so max-width beats 420px (element has both classes) */
@@ -5293,8 +5435,10 @@ th small {
 .app-modal-body .app-modal-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     margin-bottom: 12px;
+    min-width: 0;
 }
 .app-modal-body .app-modal-row:last-of-type {
     margin-bottom: 16px;
@@ -5793,7 +5937,8 @@ th small {
         align-items: center;
     }
 
-    .app-header-feedback-link {
+    .app-header-feedback-link,
+    .app-header-discord-link {
         font-size: 0.8rem;
         padding: 0.3rem 0.55rem;
     }
@@ -5947,7 +6092,12 @@ th small {
         gap: 10px;
     }
 
-    .app-header-feedback-link {
+    header.app-site-header .app-header-actions {
+        justify-content: center;
+    }
+
+    .app-header-feedback-link,
+    .app-header-discord-link {
         white-space: normal;
         justify-content: center;
         text-align: center;
@@ -7315,7 +7465,137 @@ button.consumption-war-preset-btn:disabled {
     }
 }
 
+/* Admin dashboard + VIP modals on small screens */
+@media (max-width: 768px) {
+    .container,
+    .admin-tab-panel,
+    .dashboard-section {
+        max-width: 100%;
+        min-width: 0;
+    }
+
+    .dashboard-section {
+        overflow-x: visible;
+    }
+
+    .admin-tab-btn {
+        flex: 1 1 calc(50% - 4px);
+        text-align: center;
+        padding: 10px 8px;
+        font-size: 0.85rem;
+    }
+
+    .admin-time-period-bar .time-period-btn {
+        flex: 1 1 calc(50% - 10px);
+        min-height: 44px;
+    }
+
+    .admin-usage-graph-wrap {
+        height: 260px;
+        padding: 8px;
+    }
+
+    .graph-visibility-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .admin-vip-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .admin-vip-toolbar .fetch-button {
+        width: 100%;
+        max-width: 100%;
+        white-space: normal;
+        text-align: center;
+        flex-shrink: 1;
+    }
+
+    .admin-vip-filter-wrap {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .admin-vip-filter {
+        max-width: none;
+    }
+
+    .admin-table .fetch-button,
+    .admin-vip-edit-btn {
+        width: auto;
+        max-width: none;
+        min-height: 36px;
+        white-space: nowrap;
+    }
+
+    .admin-inline-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .admin-inline-form label,
+    .admin-inline-form .fetch-button,
+    #admin-cw-archive-faction-id {
+        width: 100% !important;
+        max-width: 100%;
+    }
+
+    .app-modal-overlay {
+        padding: 10px;
+    }
+
+    .app-modal {
+        max-width: calc(100vw - 20px) !important;
+        max-height: none;
+    }
+
+    .app-modal-header {
+        gap: 8px;
+    }
+
+    .app-modal-header h2 {
+        font-size: 1rem;
+        min-width: 0;
+    }
+
+    .app-modal-body .app-modal-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .app-modal-body .app-modal-label {
+        width: auto;
+        min-width: 0;
+    }
+
+    .app-modal-body .app-modal-input,
+    .app-modal-body .app-modal-input.app-modal-input-wide {
+        width: 100%;
+        min-width: 0;
+        max-width: none;
+    }
+
+    .app-modal-body .app-modal-actions {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .app-modal-body .app-modal-actions .fetch-button {
+        width: 100%;
+        max-width: 100%;
+        white-space: normal;
+        min-height: 44px;
+        box-sizing: border-box;
+    }
+}
+
 @media (max-width: 480px) {
+    .admin-usage-graph-wrap {
+        height: 220px;
+    }
+
     .tab-navigation .tab-button {
         font-size: 0.9rem;
         padding: 10px;

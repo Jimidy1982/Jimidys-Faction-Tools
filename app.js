@@ -2378,10 +2378,96 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     
+    const ADMIN_USAGE_LOGS_CACHE_KEY = 'adminDashboardUsageLogsCache_v1';
+    let adminDashboardLoadGen = 0;
+
+    function readAdminUsageLogsCache() {
+        try {
+            const raw = localStorage.getItem(ADMIN_USAGE_LOGS_CACHE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || !Array.isArray(parsed.logs)) return null;
+            return { logs: parsed.logs, savedAt: Number(parsed.savedAt) || 0 };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function writeAdminUsageLogsCache(logs) {
+        if (!Array.isArray(logs) || !logs.length) return;
+        try {
+            localStorage.setItem(ADMIN_USAGE_LOGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), logs: logs }));
+        } catch (e) {
+            try {
+                const trimmed = logs.slice(-4000);
+                localStorage.setItem(ADMIN_USAGE_LOGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), logs: trimmed }));
+            } catch (e2) {
+                console.warn('Could not cache admin usage logs', e2);
+            }
+        }
+    }
+
+    function adminUsageLogsFingerprint(logs) {
+        let h = logs.length;
+        for (let i = 0; i < logs.length; i++) {
+            const entry = logs[i] || {};
+            const ts = entry.timestamp ? Date.parse(entry.timestamp) : 0;
+            h = (h * 33 + (Number.isFinite(ts) ? ts : 0) + String(entry.tool || '').length * 17 + String(entry.playerId || '').length) % 1000000007;
+        }
+        return logs.length + ':' + h;
+    }
+
+    function formatAdminCacheAge(savedAt) {
+        const ms = Math.max(0, Date.now() - (savedAt || Date.now()));
+        const min = Math.floor(ms / 60000);
+        if (min < 1) return 'just now';
+        if (min < 60) return min + ' min ago';
+        const hours = Math.floor(min / 60);
+        if (hours < 48) return hours + ' hour' + (hours === 1 ? '' : 's') + ' ago';
+        const days = Math.floor(hours / 24);
+        return days + ' day' + (days === 1 ? '' : 's') + ' ago';
+    }
+
+    async function fetchAdminUsageLogsFromSheets() {
+        const response = await fetch(GOOGLE_SHEETS_SCRIPT_URL, { redirect: 'follow' });
+        if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+        }
+        const data = await response.json();
+        if (!Array.isArray(data)) {
+            const err = new Error('Google Sheets returned an unexpected format.');
+            err.payload = data;
+            throw err;
+        }
+        return data;
+    }
+
     // Function to initialize admin dashboard
-    async function initAdminDashboard() {
-        // Show loading indicator
-        appContent.innerHTML = `
+    async function initAdminDashboard(options) {
+        const opts = options || {};
+        const loadGen = ++adminDashboardLoadGen;
+        const cached = opts.logsOverride ? null : readAdminUsageLogsCache();
+        let scheduleSheetsRefresh = false;
+        let sheetsRefreshCachedFingerprint = '';
+        const preserveTab = opts.preserveTab || '';
+
+        let logs = [];
+        let usageLogsSource = '';
+        let usageLogsLoadWarning = '';
+        let usageLogsBannerClass = 'admin-usage-load-warning';
+
+        if (opts.logsOverride && Array.isArray(opts.logsOverride)) {
+            logs = opts.logsOverride;
+            usageLogsSource = 'sheets';
+        } else if (cached && cached.logs.length) {
+            logs = cached.logs;
+            usageLogsSource = 'cache';
+            usageLogsBannerClass = 'admin-usage-load-warning admin-usage-load-hint';
+            usageLogsLoadWarning = 'Showing saved usage logs from ' + formatAdminCacheAge(cached.savedAt) + ' while the spreadsheet updates.';
+            scheduleSheetsRefresh = true;
+            sheetsRefreshCachedFingerprint = adminUsageLogsFingerprint(logs);
+        } else {
+            appContent.innerHTML = `
             <div class="container">
                 <h2>🔧 Admin Dashboard</h2>
                 <div style="text-align: center; padding: 40px;">
@@ -2390,34 +2476,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             </div>
         `;
-        
-        let logs = [];
-        let usageLogsSource = '';
-        let usageLogsLoadWarning = '';
-
-        // Try to fetch from Google Sheets first
-        try {
-            const response = await fetch(
-                'https://script.google.com/macros/s/AKfycbx9dnveoMQYIAzjvsBrhzO1Fl9y29SAUsqLlQLG4YSiyIJ0FyAFpbj0idb854_7w87u/exec',
-                { redirect: 'follow' }
-            );
-            if (response.ok) {
-                const data = await response.json();
-                if (Array.isArray(data)) {
-                    logs = data;
-                    usageLogsSource = 'sheets';
-                    console.log('Loaded logs from Google Sheets:', logs.length);
-                } else {
-                    usageLogsLoadWarning = 'Google Sheets returned an unexpected format.';
-                    console.warn(usageLogsLoadWarning, data);
-                }
-            } else {
-                usageLogsLoadWarning = 'Google Sheets request failed (HTTP ' + response.status + ').';
-                console.warn(usageLogsLoadWarning);
+            try {
+                logs = await fetchAdminUsageLogsFromSheets();
+                usageLogsSource = 'sheets';
+                writeAdminUsageLogsCache(logs);
+                console.log('Loaded logs from Google Sheets:', logs.length);
+            } catch (error) {
+                usageLogsLoadWarning = error && error.message === 'Google Sheets returned an unexpected format.'
+                    ? error.message
+                    : (error && String(error.message || '').indexOf('HTTP ') === 0
+                        ? 'Google Sheets request failed (' + error.message + ').'
+                        : 'Could not reach Google Sheets.');
+                console.error('Failed to fetch from Google Sheets:', error);
             }
-        } catch (error) {
-            usageLogsLoadWarning = 'Could not reach Google Sheets.';
-            console.error('Failed to fetch from Google Sheets:', error);
         }
 
         if (!logs.length) {
@@ -2435,6 +2506,7 @@ document.addEventListener('DOMContentLoaded', () => {
             usageLogsLoadWarning = 'No usage logs found.';
         } else if (logs.length && usageLogsSource === 'localStorage') {
             usageLogsLoadWarning = 'Using cached local logs — Google Sheets was unavailable.';
+            usageLogsBannerClass = 'admin-usage-load-warning admin-usage-load-hint';
         }
         
         // Filter out admin usage based on toggle setting
@@ -2508,8 +2580,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 <div id="admin-tab-overview" class="admin-tab-panel">
                 ${usageLogsLoadWarning ? (
-                    '<div class="admin-usage-load-warning" role="status">' + escapeHtml(usageLogsLoadWarning) +
-                    (usageLogsSource ? ' <span class="admin-usage-load-source">(' + escapeHtml(usageLogsSource) + ')</span>' : '') +
+                    '<div id="admin-usage-load-banner" class="' + usageLogsBannerClass + '" role="status">' + escapeHtml(usageLogsLoadWarning) +
+                    (usageLogsSource && usageLogsSource !== 'cache' && usageLogsSource !== 'sheets' ? ' <span class="admin-usage-load-source">(' + escapeHtml(usageLogsSource) + ')</span>' : '') +
                     '</div>'
                 ) : ''}
                 ${adminOnlyLogs ? (
@@ -2554,7 +2626,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 <div class="dashboard-section">
                     <h2>Usage Analytics</h2>
-                    <div style="margin-bottom: 15px; display: flex; gap: 10px; flex-wrap: wrap;">
+                    <div class="admin-time-period-bar">
                         <button class="time-period-btn" data-days="7">1 Week</button>
                         <button class="time-period-btn active" data-days="30">1 Month</button>
                         <button class="time-period-btn" data-days="90">3 Months</button>
@@ -2573,7 +2645,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             <!-- Checkboxes will be added here -->
                         </div>
                     </div>
-                    <div style="position: relative; height: 400px; background-color: var(--primary-color); border-radius: 8px; padding: 20px;">
+                    <div class="admin-usage-graph-wrap">
                         <canvas id="usersGraph"></canvas>
                     </div>
                     <p class="usage-graph-hint">Click a data point to see factions and members for that day.</p>
@@ -2583,7 +2655,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div id="admin-tab-usage" class="admin-tab-panel" style="display: none;">
                 <div class="dashboard-section">
                     <h2>Most Used Tools</h2>
-                    <table class="admin-table">
+                    <div class="admin-table-scroll"><table class="admin-table">
                         <thead>
                             <tr>
                                 <th>Tool</th>
@@ -2606,12 +2678,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                         </tbody>
-                    </table>
+                    </table></div>
                 </div>
                 
                 <div class="dashboard-section">
                     <h2>Top 5 Most Using Factions</h2>
-                    <table class="admin-table">
+                    <div class="admin-table-scroll"><table class="admin-table">
                         <thead>
                             <tr>
                                 <th>Faction</th>
@@ -2637,12 +2709,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                         </tbody>
-                    </table>
+                    </table></div>
                 </div>
                 
                 <div class="dashboard-section">
                     <h2>Top 10 Most Active Users</h2>
-                    <table class="admin-table">
+                    <div class="admin-table-scroll"><table class="admin-table">
                         <thead>
                             <tr>
                                 <th>User</th>
@@ -2670,14 +2742,14 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                         </tbody>
-                    </table>
+                    </table></div>
                 </div>
                 </div>
                 
                 <div id="admin-tab-activity" class="admin-tab-panel" style="display: none;">
                 <div class="dashboard-section">
                     <h2>Recent Activity (Last 20)</h2>
-                    <table class="admin-table">
+                    <div class="admin-table-scroll"><table class="admin-table">
                         <thead>
                             <tr>
                                 <th>Timestamp</th>
@@ -2703,7 +2775,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                         </tbody>
-                    </table>
+                    </table></div>
                 </div>
                 
                 <div class="dashboard-section">
@@ -2715,7 +2787,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                     <div id="allUsersSection" style="display: none;">
                         <h3>Complete User List (${Object.keys(userStats).length} users)</h3>
-                        <table class="admin-table">
+                        <div class="admin-table-scroll"><table class="admin-table">
                             <thead>
                                 <tr>
                                     <th>User</th>
@@ -2758,12 +2830,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                             </tbody>
-                        </table>
+                        </table></div>
                     </div>
                     
                     <div id="allLogsSection" style="display: none;">
                         <h3>Complete Activity Log (${logs.length} entries)</h3>
-                        <table class="admin-table">
+                        <div class="admin-table-scroll"><table class="admin-table">
                             <thead>
                                 <tr>
                                     <th>Timestamp</th>
@@ -2794,7 +2866,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         html += `
                             </tbody>
-                        </table>
+                        </table></div>
                     </div>
                 </div>
                 </div>
@@ -2815,7 +2887,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         (e.g. so members can start a new schedule). Past data is kept under Past chain watches on the Chain Watch page.
                         Stale schedules are also auto-archived after 3 days with no signups or edits past chain start.
                     </p>
-                    <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 16px;">
+                    <div class="admin-inline-form" style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 16px;">
                         <label style="display: flex; flex-direction: column; gap: 6px; font-size: 0.9em;">
                             Faction ID
                             <input type="text" id="admin-cw-archive-faction-id" inputmode="numeric" pattern="[0-9]*" placeholder="e.g. 12345" style="width: 140px; padding: 8px;">
@@ -2933,12 +3005,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         '<div class="app-modal-body">' +
                         '<p style="font-size:0.9em;color:#95a5a6;margin:0 0 14px 0;">Profile link or player ID. Name and faction load from Torn. Deduction timer starts from now.</p>' +
                         '<div class="app-modal-row"><label class="app-modal-label" for="admin-vip-add-profile-input">Profile link or player ID</label>' +
-                        '<input type="text" id="admin-vip-add-profile-input" class="app-modal-input" placeholder="https://www.torn.com/profiles.php?XID=1234567" autocomplete="off"></div>' +
+                        '<input type="text" id="admin-vip-add-profile-input" class="app-modal-input app-modal-input-wide" placeholder="https://www.torn.com/profiles.php?XID=1234567" autocomplete="off"></div>' +
                         '<div class="app-modal-row"><label class="app-modal-label" for="admin-vip-add-balance-input">Current balance (Xanax)</label>' +
                         '<input type="number" id="admin-vip-add-balance-input" class="app-modal-input" min="0" step="1" placeholder="25"></div>' +
                         '<div class="app-modal-row"><label class="app-modal-label" for="admin-vip-add-totalsent-input">Total sent (optional)</label>' +
-                        '<input type="number" id="admin-vip-add-totalsent-input" class="app-modal-input" min="0" step="1" value="0">' +
-                        '<span style="font-size:0.8em;color:#888;display:block;margin-top:6px;">0 = free trial (gift balance only). Match balance if they actually sent that much.</span></div>' +
+                        '<input type="number" id="admin-vip-add-totalsent-input" class="app-modal-input" min="0" step="1" value="0"></div>' +
+                        '<p class="app-modal-help">0 = free trial (gift balance only). Match balance if they actually sent that much.</p>' +
                         '<div class="app-modal-actions">' +
                         '<button type="button" class="fetch-button" id="admin-vip-add-player-cancel">Cancel</button>' +
                         '<button type="button" class="fetch-button" id="admin-vip-add-player-save" style="background-color:#15803d;">Add / update</button>' +
@@ -3424,12 +3496,22 @@ document.addEventListener('DOMContentLoaded', () => {
                         };
                     }
                 }
-                if (balances.length === 0) {
-                    contentEl.innerHTML = toolbarHtml + '<p style="color: #888;">No VIP balances yet. Use <strong>Add player</strong> to add someone by profile link.</p>';
-                    wireAdminVipToolbarButtons();
-                    return;
+                let adminVipRows = balances.slice();
+                let adminVipSort = { key: 'currentBalance', dir: 'desc' };
+                let adminVipFilter = '';
+                const ADMIN_VIP_COLUMNS = [
+                    { key: 'playerId', label: 'Player ID', defaultDir: 'asc' },
+                    { key: 'playerName', label: 'Player Name', defaultDir: 'asc' },
+                    { key: 'faction', label: 'Faction', defaultDir: 'asc' },
+                    { key: 'totalSent', label: 'Total Sent', defaultDir: 'desc' },
+                    { key: 'currentBalance', label: 'Current Balance', defaultDir: 'desc' },
+                    { key: 'vip', label: 'VIP', defaultDir: 'desc' },
+                    { key: 'nextDeduction', label: 'Next deduction', defaultDir: 'asc' },
+                    { key: 'lastLogin', label: 'Last Login', defaultDir: 'desc' }
+                ];
+                function adminVipFactionLabel(row) {
+                    return row.factionName || (userStats[row.playerName] && userStats[row.playerName].factionName) || '';
                 }
-                const sorted = balances.slice().sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0));
                 function formatAdminVipLastLogin(iso) {
                     if (!iso) return '—';
                     const d = new Date(iso);
@@ -3449,212 +3531,128 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (s === 0) return m + 'm';
                     return m + 'm ' + s + 's';
                 }
-                const ADMIN_VIP_NEXT_DED_MS = 2 * 24 * 60 * 60 * 1000; // 48 hours
-                function adminVipNextDeductionCellForRow(row) {
+                const ADMIN_VIP_NEXT_DED_MS = 2 * 24 * 60 * 60 * 1000;
+                function adminVipNextDeductionMs(row) {
                     const bal = Number(row.currentBalance) || 0;
-                    if (bal <= 0) return '<span class="admin-next-deduction-na" style="color:#888;">—</span>';
-                    var nextDedMs;
+                    if (bal <= 0) return null;
                     if (row.lastDeductionDate) {
-                        nextDedMs = new Date(row.lastDeductionDate).getTime() + ADMIN_VIP_NEXT_DED_MS;
-                    } else {
-                        nextDedMs = Date.now() + ADMIN_VIP_NEXT_DED_MS;
+                        const t = new Date(row.lastDeductionDate).getTime();
+                        if (!Number.isFinite(t)) return null;
+                        return t + ADMIN_VIP_NEXT_DED_MS;
                     }
-                    var nextDedDate = new Date(nextDedMs);
-                    var countdownMs = Math.max(0, nextDedMs - Date.now());
-                    var nextDedTs = String(nextDedMs);
-                    return '<span class="admin-next-deduction-date">' + nextDedDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span><br><span class="admin-next-deduction-countdown" data-until="' + nextDedTs + '">' + formatNextDeductionCountdown(countdownMs) + '</span>';
+                    return Date.now() + ADMIN_VIP_NEXT_DED_MS;
                 }
-                let tableHtml = '<table class="admin-table"><thead><tr><th>Player ID</th><th>Player Name</th><th>Faction</th><th>Total Sent</th><th>Current Balance</th><th>VIP</th><th>Next deduction</th><th>Last Login</th><th>Actions</th></tr></thead><tbody>';
-                sorted.forEach(function(row) {
-                    var nextDedCell = adminVipNextDeductionCellForRow(row);
-                    const lastLog = formatAdminVipLastLogin(row.lastLoginDate);
-                    tableHtml += '<tr data-player-id="' + String(row.playerId).replace(/"/g, '&quot;') + '">' +
-                        '<td>' + String(row.playerId) + '</td>' +
-                        '<td><a href="https://www.torn.com/profiles.php?XID=' + row.playerId + '" target="_blank" class="user-link">' + (row.playerName || '—') + '</a> <button type="button" class="admin-vip-history-btn" data-player-id="' + String(row.playerId).replace(/"/g, '&quot;') + '" data-player-name="' + String(row.playerName || '—').replace(/"/g, '&quot;').replace(/'/g, '&#39;') + '" aria-label="Xanax history" title="Xanax history">ⓘ</button></td>' +
-                        '<td>' + (row.factionName || (userStats[row.playerName] && userStats[row.playerName].factionName) || '—') + '</td>' +
-                        '<td class="admin-vip-total-sent">' + (row.totalXanaxSent ?? 0) + '</td>' +
-                        '<td class="admin-vip-balance">' + (row.currentBalance ?? 0) + '</td>' +
-                        '<td>VIP ' + (row.vipLevel ?? 0) + '</td>' +
-                        '<td class="admin-next-deduction-cell">' + nextDedCell + '</td>' +
-                        '<td>' + lastLog + '</td>' +
-                        '<td><button type="button" class="fetch-button admin-vip-edit-btn" style="padding: 4px 10px; font-size: 12px;">Edit</button></td></tr>';
-                });
-                tableHtml += '</tbody></table>';
-                contentEl.innerHTML = toolbarHtml + tableHtml;
-                wireAdminVipToolbarButtons();
-                window._adminVipCountdownInterval = setInterval(function() {
-                    const panel = document.getElementById('admin-tab-vip');
-                    if (!panel || panel.style.display === 'none') return;
-                    let anyOverdue = false;
-                    contentEl.querySelectorAll('.admin-next-deduction-countdown[data-until]').forEach(function(el) {
-                        const until = parseInt(el.getAttribute('data-until'), 10);
-                        if (isNaN(until)) return;
-                        const msLeft = until - Date.now();
-                        el.textContent = formatNextDeductionCountdown(Math.max(0, msLeft));
-                        if (msLeft <= 0) anyOverdue = true;
-                    });
-                    if (anyOverdue && typeof window.__adminVipPullBalancesAndRender === 'function') {
-                        const t = Date.now();
-                        if (!window._adminVipOverduePullAt || t - window._adminVipOverduePullAt >= 60000) {
-                            window._adminVipOverduePullAt = t;
-                            window.__adminVipPullBalancesAndRender();
+                function adminVipNextDeductionCellForRow(row) {
+                    const nextDedMs = adminVipNextDeductionMs(row);
+                    if (nextDedMs == null) return '<span class="admin-next-deduction-na" style="color:#888;">—</span>';
+                    const nextDedDate = new Date(nextDedMs);
+                    const countdownMs = Math.max(0, nextDedMs - Date.now());
+                    return '<span class="admin-next-deduction-date">' + nextDedDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + '</span><br><span class="admin-next-deduction-countdown" data-until="' + String(nextDedMs) + '">' + formatNextDeductionCountdown(countdownMs) + '</span>';
+                }
+                function adminVipSortValue(row, key) {
+                    switch (key) {
+                        case 'playerId': {
+                            const n = Number(row.playerId);
+                            return Number.isFinite(n) ? n : null;
                         }
-                        // Scheduler often lags; after ~8s overdue trigger applyVipDeductionsNow once
-                        if (!window._adminVipOverdueSince) window._adminVipOverdueSince = t;
-                        const overdueFor = t - window._adminVipOverdueSince;
-                        const adminK = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
-                        if (overdueFor >= 8000 && adminK.length === 16 && !window._adminVipAutoDeductionInFlight) {
-                            window._adminVipAutoDeductionInFlight = true;
-                            var st = document.getElementById('admin-vip-apply-status');
-                            if (st) st.textContent = 'Applying deductions (auto)…';
-                            firebase.functions().httpsCallable('applyVipDeductionsNow')({ apiKey: adminK })
-                                .then(function() {
-                                    if (typeof window.__adminVipPullBalancesAndRender === 'function') {
-                                        return window.__adminVipPullBalancesAndRender();
-                                    }
-                                })
-                                .catch(function(e) {
-                                    console.error('Auto VIP deduction failed', e);
-                                    if (st) st.textContent = (e && e.message) || 'Auto apply failed';
-                                })
-                                .finally(function() {
-                                    window._adminVipAutoDeductionInFlight = false;
-                                    window._adminVipOverdueSince = Date.now();
-                                });
+                        case 'playerName': {
+                            const name = String(row.playerName || '').trim();
+                            return name || null;
                         }
-                    } else {
-                        window._adminVipOverduePullAt = 0;
-                        window._adminVipOverdueSince = 0;
+                        case 'faction': {
+                            const name = String(adminVipFactionLabel(row) || '').trim();
+                            return name || null;
+                        }
+                        case 'totalSent':
+                            return Number(row.totalXanaxSent) || 0;
+                        case 'currentBalance':
+                            return Number(row.currentBalance) || 0;
+                        case 'vip':
+                            return Number(row.vipLevel) || 0;
+                        case 'nextDeduction':
+                            return adminVipNextDeductionMs(row);
+                        case 'lastLogin': {
+                            if (!row.lastLoginDate) return null;
+                            const t = new Date(row.lastLoginDate).getTime();
+                            return Number.isFinite(t) ? t : null;
+                        }
+                        default:
+                            return null;
                     }
-                }, 1000);
-                var _adminVipPullInFlight = false;
-                var _adminVipPullQueued = false;
-                // No periodic VIP refetch — balances change on ~48h deductions; use "Refresh list" or wait for auto-apply when overdue.
-                function adminVipPullBalancesAndRender() {
-                    const panel = document.getElementById('admin-tab-vip');
-                    if (!panel || panel.style.display === 'none') return;
-                    if (_adminVipPullInFlight) {
-                        _adminVipPullQueued = true;
-                        return;
-                    }
-                    _adminVipPullInFlight = true;
-                    fn({ apiKey: apiKey }).then(function(res) {
-                        const balances2 = (res && res.data && res.data.balances) || [];
-                        if (balances2.length === 0) return;
-                        const sorted2 = balances2.slice().sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0));
-                        let tableHtml2 = '<table class="admin-table"><thead><tr><th>Player ID</th><th>Player Name</th><th>Faction</th><th>Total Sent</th><th>Current Balance</th><th>VIP</th><th>Next deduction</th><th>Last Login</th><th>Actions</th></tr></thead><tbody>';
-                        sorted2.forEach(function(row) {
-                            var nextDedCell = adminVipNextDeductionCellForRow(row);
-                            const lastLog = formatAdminVipLastLogin(row.lastLoginDate);
-                            tableHtml2 += '<tr data-player-id="' + String(row.playerId).replace(/"/g, '&quot;') + '">' +
-                                '<td>' + String(row.playerId) + '</td>' +
-                                '<td><a href="https://www.torn.com/profiles.php?XID=' + row.playerId + '" target="_blank" class="user-link">' + (row.playerName || '—') + '</a> <button type="button" class="admin-vip-history-btn" data-player-id="' + String(row.playerId).replace(/"/g, '&quot;') + '" data-player-name="' + String(row.playerName || '—').replace(/"/g, '&quot;').replace(/'/g, '&#39;') + '" aria-label="Xanax history" title="Xanax history">ⓘ</button></td>' +
-                                '<td>' + (row.factionName || (userStats[row.playerName] && userStats[row.playerName].factionName) || '—') + '</td>' +
-                                '<td class="admin-vip-total-sent">' + (row.totalXanaxSent ?? 0) + '</td>' +
-                                '<td class="admin-vip-balance">' + (row.currentBalance ?? 0) + '</td>' +
-                                '<td>VIP ' + (row.vipLevel ?? 0) + '</td>' +
-                                '<td class="admin-next-deduction-cell">' + nextDedCell + '</td>' +
-                                '<td>' + lastLog + '</td>' +
-                                '<td><button type="button" class="fetch-button admin-vip-edit-btn" style="padding: 4px 10px; font-size: 12px;">Edit</button></td></tr>';
-                        });
-                        tableHtml2 += '</tbody></table>';
-                        contentEl.innerHTML = toolbarHtml + tableHtml2;
-                        contentEl.querySelectorAll('.admin-vip-edit-btn').forEach(function(editBtn) {
-                            (function bindEdit(btnEl, sortedArr) {
-                                btnEl.addEventListener('click', function() {
-                                    const tr = btnEl.closest('tr');
-                                    const playerId = tr.getAttribute('data-player-id');
-                                    const row = sortedArr.find(function(r) { return String(r.playerId) === playerId; });
-                                    if (!row) return;
-                                    const totalSentInput = document.getElementById('admin-vip-edit-total-sent');
-                                    const balanceInput = document.getElementById('admin-vip-edit-balance');
-                                    if (!totalSentInput || !balanceInput) return;
-                                    totalSentInput.value = row.totalXanaxSent ?? 0;
-                                    balanceInput.value = row.currentBalance ?? 0;
-                                    vipEditOverlay.style.display = 'flex';
-                                    vipEditOverlay.setAttribute('aria-hidden', 'false');
-                                    totalSentInput.focus();
-                                    function closeModal() {
-                                        vipEditOverlay.style.display = 'none';
-                                        vipEditOverlay.setAttribute('aria-hidden', 'true');
-                                    }
-                                    function doSave() {
-                                        const totalSent = parseInt(totalSentInput.value, 10);
-                                        const num = parseInt(balanceInput.value, 10);
-                                        if (isNaN(totalSent) || totalSent < 0) { alert('Total sent must be a non-negative number.'); return; }
-                                        if (isNaN(num) || num < 0) { alert('Current balance must be a non-negative number.'); return; }
-                                        const newLevel = num >= 100 ? 3 : num >= 50 ? 2 : num >= 10 ? 1 : 0;
-                                        btnEl.disabled = true;
-                                        firebase.functions().httpsCallable('updateVipBalance')({
-                                            playerId: row.playerId, playerName: row.playerName, factionName: row.factionName, factionId: row.factionId,
-                                            totalXanaxSent: totalSent, currentBalance: num, lastDeductionDate: new Date().toISOString(), vipLevel: newLevel, lastLoginDate: row.lastLoginDate,
-                                            adminEditLog: true, apiKey: apiKey
-                                        }).then(function() {
-                                            tr.querySelector('.admin-vip-total-sent').textContent = totalSent;
-                                            tr.querySelector('.admin-vip-balance').textContent = num;
-                                            tr.querySelector('td:nth-child(6)').textContent = 'VIP ' + newLevel;
-                                            row.totalXanaxSent = totalSent; row.currentBalance = num; row.vipLevel = newLevel;
-                                            closeModal();
-                                            clearVipCache(row.playerId);
-                                            const apiKey2 = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
-                                            if (apiKey2 && apiKey2.length === 16) {
-                                                getUserData(apiKey2).then(function(ud) {
-                                                    if (ud && String(ud.playerId) === String(row.playerId)) updateWelcomeMessage();
-                                                });
-                                            }
-                                        }).catch(function(e) { console.error(e); alert('Update failed: ' + (e.message || e)); }).finally(function() { btnEl.disabled = false; });
-                                    }
-                                    vipEditOverlay.querySelector('#admin-vip-edit-save').onclick = doSave;
-                                    vipEditOverlay.querySelector('#admin-vip-edit-modal-close').onclick = closeModal;
-                                    vipEditOverlay.querySelector('#admin-vip-edit-cancel').onclick = closeModal;
-                                });
-                            })(editBtn, sorted2);
-                        });
-                        contentEl.querySelectorAll('.admin-vip-history-btn').forEach(function(historyBtn) {
-                            historyBtn.addEventListener('click', function() {
-                                const playerId = historyBtn.getAttribute('data-player-id');
-                                const playerName = historyBtn.getAttribute('data-player-name');
-                                const titleEl = document.getElementById('admin-vip-history-modal-title');
-                                const bodyEl = document.getElementById('admin-vip-history-modal-body');
-                                if (!titleEl || !bodyEl) return;
-                                titleEl.textContent = 'Xanax history — ' + playerName;
-                                bodyEl.innerHTML = '<p style="color: #888;">Loading...</p>';
-                                vipHistoryOverlay.style.display = 'flex';
-                                vipHistoryOverlay.setAttribute('aria-hidden', 'false');
-                                const apiKey2 = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
-                                if (!apiKey2 || apiKey2.length !== 16) {
-                                    bodyEl.innerHTML = '<p style="color: #c0392b;">Enter your API key in the sidebar to load history.</p>';
-                                    return;
-                                }
-                                firebase.functions().httpsCallable('getVipTransactionsForAdmin')({ apiKey: apiKey2, playerId: playerId })
-                                    .then(function(result) {
-                                        const transactions = result.data && result.data.transactions ? result.data.transactions : [];
-                                        renderAdminVipHistoryModalTransactions(bodyEl, transactions);
-                                    })
-                                    .catch(function(e) { console.error(e); bodyEl.innerHTML = '<p style="color: #c0392b;">Failed to load history. ' + (e.message || e.code || '') + '</p>'; });
-                            });
-                        });
-                        wireAdminVipToolbarButtons();
-                        getUserData(apiKey).then(function(ud) {
-                            if (ud && ud.playerId) clearVipCache(ud.playerId);
-                            updateWelcomeMessage();
-                        });
-                    }).catch(function(e) {
-                        console.error(e);
-                    }).finally(function() {
-                        _adminVipPullInFlight = false;
-                        if (_adminVipPullQueued) {
-                            _adminVipPullQueued = false;
-                            setTimeout(function() { adminVipPullBalancesAndRender(); }, 150);
-                        }
+                }
+                function sortAdminVipRows(rows) {
+                    const dir = adminVipSort.dir === 'asc' ? 1 : -1;
+                    const key = adminVipSort.key;
+                    return rows.slice().sort(function (a, b) {
+                        const va = adminVipSortValue(a, key);
+                        const vb = adminVipSortValue(b, key);
+                        const aMissing = va == null || va === '';
+                        const bMissing = vb == null || vb === '';
+                        if (aMissing && bMissing) return String(a.playerId).localeCompare(String(b.playerId), undefined, { numeric: true });
+                        if (aMissing) return 1;
+                        if (bMissing) return -1;
+                        let cmp = 0;
+                        if (typeof va === 'number' && typeof vb === 'number') cmp = va - vb;
+                        else cmp = String(va).localeCompare(String(vb), undefined, { sensitivity: 'base', numeric: true });
+                        if (cmp === 0) return String(a.playerId).localeCompare(String(b.playerId), undefined, { numeric: true });
+                        return cmp * dir;
                     });
                 }
-                window.__adminVipPullBalancesAndRender = adminVipPullBalancesAndRender;
-                if (window.adminVipRefreshInterval) {
-                    clearInterval(window.adminVipRefreshInterval);
-                    window.adminVipRefreshInterval = null;
+                function adminVipRowMatchesFilter(row) {
+                    const q = adminVipFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    const hay = [
+                        row.playerId,
+                        row.playerName,
+                        adminVipFactionLabel(row),
+                        'vip ' + (row.vipLevel ?? '')
+                    ].join(' ').toLowerCase();
+                    return hay.indexOf(q) !== -1;
                 }
-                // Ensure VIP edit modal exists (one per dashboard load)
+                function escAdminVip(s) {
+                    return String(s == null ? '' : s)
+                        .replace(/&/g, '&amp;')
+                        .replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;')
+                        .replace(/</g, '&lt;');
+                }
+                function adminVipHeaderHtml() {
+                    let html = '<tr>';
+                    ADMIN_VIP_COLUMNS.forEach(function (col) {
+                        const active = adminVipSort.key === col.key;
+                        const arrow = active ? (adminVipSort.dir === 'asc' ? ' \u25B2' : ' \u25BC') : '';
+                        const aria = active ? (adminVipSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+                        html += '<th class="admin-vip-sort-th' + (active ? ' is-sorted' : '') + '" data-sort="' + col.key + '" scope="col" tabindex="0" role="button" aria-sort="' + aria + '" title="Sort by ' + escAdminVip(col.label) + '">' +
+                            escAdminVip(col.label) + '<span class="admin-vip-sort-arrow" aria-hidden="true">' + arrow + '</span></th>';
+                    });
+                    html += '<th scope="col">Actions</th></tr>';
+                    return html;
+                }
+                function adminVipRowsHtml(sortedRows) {
+                    let tableHtml = '<div class="admin-table-scroll"><table class="admin-table admin-vip-table"><thead>' + adminVipHeaderHtml() + '</thead><tbody>';
+                    if (!sortedRows.length) {
+                        tableHtml += '<tr><td colspan="9" style="color:#888;">No players match that search.</td></tr>';
+                    }
+                    sortedRows.forEach(function (row) {
+                        const nextDedCell = adminVipNextDeductionCellForRow(row);
+                        const lastLog = escAdminVip(formatAdminVipLastLogin(row.lastLoginDate));
+                        const pid = escAdminVip(row.playerId);
+                        const pname = escAdminVip(row.playerName || '—');
+                        const faction = escAdminVip(adminVipFactionLabel(row) || '—');
+                        tableHtml += '<tr data-player-id="' + pid + '">' +
+                            '<td>' + pid + '</td>' +
+                            '<td><a href="https://www.torn.com/profiles.php?XID=' + pid + '" target="_blank" class="user-link">' + pname + '</a> <button type="button" class="admin-vip-history-btn" data-player-id="' + pid + '" data-player-name="' + pname + '" aria-label="Xanax history" title="Xanax history">ⓘ</button></td>' +
+                            '<td>' + faction + '</td>' +
+                            '<td class="admin-vip-total-sent">' + escAdminVip(row.totalXanaxSent ?? 0) + '</td>' +
+                            '<td class="admin-vip-balance">' + escAdminVip(row.currentBalance ?? 0) + '</td>' +
+                            '<td class="admin-vip-level">VIP ' + escAdminVip(row.vipLevel ?? 0) + '</td>' +
+                            '<td class="admin-next-deduction-cell">' + nextDedCell + '</td>' +
+                            '<td>' + lastLog + '</td>' +
+                            '<td><button type="button" class="fetch-button admin-vip-edit-btn">Edit</button></td></tr>';
+                    });
+                    tableHtml += '</tbody></table></div>';
+                    return tableHtml;
+                }
                 let vipEditOverlay = document.getElementById('admin-vip-edit-modal');
                 if (!vipEditOverlay) {
                     vipEditOverlay = document.createElement('div');
@@ -3681,11 +3679,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     vipEditOverlay.querySelector('#admin-vip-edit-modal-close').addEventListener('click', closeVipEditModal);
                     vipEditOverlay.querySelector('#admin-vip-edit-cancel').addEventListener('click', closeVipEditModal);
-                    vipEditOverlay.addEventListener('click', function(e) {
+                    vipEditOverlay.addEventListener('click', function (e) {
                         if (e.target === vipEditOverlay) closeVipEditModal();
                     });
                 }
-                // VIP history modal (reuse app-modal style)
                 let vipHistoryOverlay = document.getElementById('admin-vip-history-modal');
                 if (!vipHistoryOverlay) {
                     vipHistoryOverlay = document.createElement('div');
@@ -3705,109 +3702,240 @@ document.addEventListener('DOMContentLoaded', () => {
                         vipHistoryOverlay.setAttribute('aria-hidden', 'true');
                     }
                     vipHistoryOverlay.querySelector('#admin-vip-history-modal-close').addEventListener('click', closeVipHistoryModal);
-                    vipHistoryOverlay.addEventListener('click', function(e) {
+                    vipHistoryOverlay.addEventListener('click', function (e) {
                         if (e.target === vipHistoryOverlay) closeVipHistoryModal();
                     });
                 }
-                contentEl.querySelectorAll('.admin-vip-history-btn').forEach(function(btn) {
-                    btn.addEventListener('click', function() {
-                        const playerId = btn.getAttribute('data-player-id');
-                        const playerName = btn.getAttribute('data-player-name');
-                        const titleEl = document.getElementById('admin-vip-history-modal-title');
-                        const bodyEl = document.getElementById('admin-vip-history-modal-body');
-                        if (!titleEl || !bodyEl) return;
-                        titleEl.textContent = 'Xanax history — ' + playerName;
-                        bodyEl.innerHTML = '<p style="color: #888;">Loading...</p>';
-                        vipHistoryOverlay.style.display = 'flex';
-                        vipHistoryOverlay.setAttribute('aria-hidden', 'false');
-                        const apiKey = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
-                        if (!apiKey || apiKey.length !== 16) {
-                            bodyEl.innerHTML = '<p style="color: #c0392b;">Enter your API key in the sidebar to load history.</p>';
-                            return;
+                function bindAdminVipTable(sortedRows) {
+                    contentEl.querySelectorAll('.admin-vip-sort-th').forEach(function (th) {
+                        function onSort() {
+                            const key = th.getAttribute('data-sort');
+                            const col = ADMIN_VIP_COLUMNS.find(function (c) { return c.key === key; });
+                            if (!col) return;
+                            if (adminVipSort.key === key) adminVipSort.dir = adminVipSort.dir === 'asc' ? 'desc' : 'asc';
+                            else {
+                                adminVipSort.key = key;
+                                adminVipSort.dir = col.defaultDir;
+                            }
+                            renderAdminVipBalances();
+                            const againTh = contentEl.querySelector('.admin-vip-sort-th[data-sort="' + key + '"]');
+                            if (againTh) againTh.focus();
                         }
-                        firebase.functions().httpsCallable('getVipTransactionsForAdmin')({ apiKey: apiKey, playerId: playerId })
-                            .then(function(result) {
-                                const transactions = result.data && result.data.transactions ? result.data.transactions : [];
-                                renderAdminVipHistoryModalTransactions(bodyEl, transactions);
-                            })
-                            .catch(function(e) {
-                                console.error(e);
-                                bodyEl.innerHTML = '<p style="color: #c0392b;">Failed to load history. ' + (e.message || e.code || '') + '</p>';
-                            });
+                        th.addEventListener('click', onSort);
+                        th.addEventListener('keydown', function (e) {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onSort();
+                            }
+                        });
                     });
-                });
-                contentEl.querySelectorAll('.admin-vip-edit-btn').forEach(function(btn) {
-                    btn.addEventListener('click', function() {
-                        const tr = btn.closest('tr');
-                        const playerId = tr.getAttribute('data-player-id');
-                        const row = sorted.find(function(r) { return String(r.playerId) === playerId; });
-                        if (!row) return;
-                        const totalSentInput = document.getElementById('admin-vip-edit-total-sent');
-                        const balanceInput = document.getElementById('admin-vip-edit-balance');
-                        if (!totalSentInput || !balanceInput) return;
-                        totalSentInput.value = row.totalXanaxSent ?? 0;
-                        balanceInput.value = row.currentBalance ?? 0;
-                        vipEditOverlay.style.display = 'flex';
-                        vipEditOverlay.setAttribute('aria-hidden', 'false');
-                        totalSentInput.focus();
-                        function closeModal() {
-                            vipEditOverlay.style.display = 'none';
-                            vipEditOverlay.setAttribute('aria-hidden', 'true');
-                        }
-                        function doSave() {
-                            const totalSent = parseInt(totalSentInput.value, 10);
-                            const num = parseInt(balanceInput.value, 10);
-                            if (isNaN(totalSent) || totalSent < 0) {
-                                alert('Total sent must be a non-negative number.');
+                    const filterInput = document.getElementById('admin-vip-filter');
+                    if (filterInput) {
+                        filterInput.addEventListener('input', function () {
+                            adminVipFilter = filterInput.value;
+                            const caret = filterInput.selectionStart;
+                            renderAdminVipBalances();
+                            const again = document.getElementById('admin-vip-filter');
+                            if (again) {
+                                again.focus();
+                                const pos = caret == null ? again.value.length : caret;
+                                try { again.setSelectionRange(pos, pos); } catch (e) { /* search inputs can reject this */ }
+                            }
+                        });
+                    }
+                    contentEl.querySelectorAll('.admin-vip-history-btn').forEach(function (historyBtn) {
+                        historyBtn.addEventListener('click', function () {
+                            const playerId = historyBtn.getAttribute('data-player-id');
+                            const playerName = historyBtn.getAttribute('data-player-name');
+                            const titleEl = document.getElementById('admin-vip-history-modal-title');
+                            const bodyEl = document.getElementById('admin-vip-history-modal-body');
+                            if (!titleEl || !bodyEl) return;
+                            titleEl.textContent = 'Xanax history — ' + playerName;
+                            bodyEl.innerHTML = '<p style="color: #888;">Loading...</p>';
+                            vipHistoryOverlay.style.display = 'flex';
+                            vipHistoryOverlay.setAttribute('aria-hidden', 'false');
+                            const historyKey = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
+                            if (!historyKey || historyKey.length !== 16) {
+                                bodyEl.innerHTML = '<p style="color: #c0392b;">Enter your API key in the sidebar to load history.</p>';
                                 return;
                             }
-                            if (isNaN(num) || num < 0) {
-                                alert('Current balance must be a non-negative number.');
-                                return;
+                            firebase.functions().httpsCallable('getVipTransactionsForAdmin')({ apiKey: historyKey, playerId: playerId })
+                                .then(function (result) {
+                                    const transactions = result.data && result.data.transactions ? result.data.transactions : [];
+                                    renderAdminVipHistoryModalTransactions(bodyEl, transactions);
+                                })
+                                .catch(function (e) {
+                                    console.error(e);
+                                    bodyEl.innerHTML = '<p style="color: #c0392b;">Failed to load history. ' + (e.message || e.code || '') + '</p>';
+                                });
+                        });
+                    });
+                    contentEl.querySelectorAll('.admin-vip-edit-btn').forEach(function (editBtn) {
+                        editBtn.addEventListener('click', function () {
+                            const tr = editBtn.closest('tr');
+                            const playerId = tr.getAttribute('data-player-id');
+                            const row = sortedRows.find(function (r) { return String(r.playerId) === playerId; });
+                            if (!row) return;
+                            const totalSentInput = document.getElementById('admin-vip-edit-total-sent');
+                            const balanceInput = document.getElementById('admin-vip-edit-balance');
+                            if (!totalSentInput || !balanceInput) return;
+                            totalSentInput.value = row.totalXanaxSent ?? 0;
+                            balanceInput.value = row.currentBalance ?? 0;
+                            vipEditOverlay.style.display = 'flex';
+                            vipEditOverlay.setAttribute('aria-hidden', 'false');
+                            totalSentInput.focus();
+                            function closeModal() {
+                                vipEditOverlay.style.display = 'none';
+                                vipEditOverlay.setAttribute('aria-hidden', 'true');
                             }
-                            const newLevel = num >= 100 ? 3 : num >= 50 ? 2 : num >= 10 ? 1 : 0;
-                            btn.disabled = true;
-                            firebase.functions().httpsCallable('updateVipBalance')({
-                                playerId: row.playerId,
-                                playerName: row.playerName,
-                                factionName: row.factionName,
-                                factionId: row.factionId,
-                                totalXanaxSent: totalSent,
-                                currentBalance: num,
-                                lastDeductionDate: new Date().toISOString(),
-                                vipLevel: newLevel,
-                                lastLoginDate: row.lastLoginDate,
-                                adminEditLog: true, apiKey: apiKey
-                            }).then(function() {
-                                tr.querySelector('.admin-vip-total-sent').textContent = totalSent;
-                                tr.querySelector('.admin-vip-balance').textContent = num;
-                                tr.querySelector('td:nth-child(6)').textContent = 'VIP ' + newLevel;
-                                row.totalXanaxSent = totalSent;
-                                row.currentBalance = num;
-                                row.vipLevel = newLevel;
-                                closeModal();
-                                // Clear VIP cache so next read gets fresh data; if edited player is current user, refresh Welcome section
-                                clearVipCache(row.playerId);
-                                const apiKey = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
-                                if (apiKey && apiKey.length === 16) {
-                                    getUserData(apiKey).then(function(ud) {
-                                        if (ud && String(ud.playerId) === String(row.playerId)) {
-                                            updateWelcomeMessage();
-                                        }
-                                    });
+                            function doSave() {
+                                const totalSent = parseInt(totalSentInput.value, 10);
+                                const num = parseInt(balanceInput.value, 10);
+                                if (isNaN(totalSent) || totalSent < 0) {
+                                    alert('Total sent must be a non-negative number.');
+                                    return;
                                 }
-                            }).catch(function(e) {
-                                console.error(e);
-                                alert('Update failed: ' + (e.message || e));
-                            }).finally(function() {
-                                btn.disabled = false;
-                            });
-                        }
-                        vipEditOverlay.querySelector('#admin-vip-edit-save').onclick = doSave;
-                        vipEditOverlay.querySelector('#admin-vip-edit-modal-close').onclick = closeModal;
-                        vipEditOverlay.querySelector('#admin-vip-edit-cancel').onclick = closeModal;
+                                if (isNaN(num) || num < 0) {
+                                    alert('Current balance must be a non-negative number.');
+                                    return;
+                                }
+                                const newLevel = num >= 100 ? 3 : num >= 50 ? 2 : num >= 10 ? 1 : 0;
+                                editBtn.disabled = true;
+                                firebase.functions().httpsCallable('updateVipBalance')({
+                                    playerId: row.playerId,
+                                    playerName: row.playerName,
+                                    factionName: row.factionName,
+                                    factionId: row.factionId,
+                                    totalXanaxSent: totalSent,
+                                    currentBalance: num,
+                                    lastDeductionDate: new Date().toISOString(),
+                                    vipLevel: newLevel,
+                                    lastLoginDate: row.lastLoginDate,
+                                    adminEditLog: true,
+                                    apiKey: apiKey
+                                }).then(function () {
+                                    const sentCell = tr.querySelector('.admin-vip-total-sent');
+                                    const balCell = tr.querySelector('.admin-vip-balance');
+                                    const levelCell = tr.querySelector('.admin-vip-level');
+                                    if (sentCell) sentCell.textContent = totalSent;
+                                    if (balCell) balCell.textContent = num;
+                                    if (levelCell) levelCell.textContent = 'VIP ' + newLevel;
+                                    row.totalXanaxSent = totalSent;
+                                    row.currentBalance = num;
+                                    row.vipLevel = newLevel;
+                                    closeModal();
+                                    clearVipCache(row.playerId);
+                                    const currentKey = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
+                                    if (currentKey && currentKey.length === 16) {
+                                        getUserData(currentKey).then(function (ud) {
+                                            if (ud && String(ud.playerId) === String(row.playerId)) updateWelcomeMessage();
+                                        });
+                                    }
+                                }).catch(function (e) {
+                                    console.error(e);
+                                    alert('Update failed: ' + (e.message || e));
+                                }).finally(function () {
+                                    editBtn.disabled = false;
+                                });
+                            }
+                            vipEditOverlay.querySelector('#admin-vip-edit-save').onclick = doSave;
+                            vipEditOverlay.querySelector('#admin-vip-edit-modal-close').onclick = closeModal;
+                            vipEditOverlay.querySelector('#admin-vip-edit-cancel').onclick = closeModal;
+                        });
                     });
-                });
+                }
+                function renderAdminVipBalances() {
+                    const filtered = adminVipRows.filter(adminVipRowMatchesFilter);
+                    const sortedRows = sortAdminVipRows(filtered);
+                    const filterWrap = adminVipRows.length
+                        ? '<div class="admin-vip-filter-wrap"><label class="admin-vip-filter-label" for="admin-vip-filter">Find</label><input type="search" id="admin-vip-filter" class="admin-vip-filter" placeholder="Name, ID, or faction" value="' + escAdminVip(adminVipFilter) + '" autocomplete="off"></div>'
+                        : '';
+                    const toolbarWithFilter = toolbarHtml.replace('<span id="admin-vip-apply-status"', filterWrap + '<span id="admin-vip-apply-status"');
+                    const body = adminVipRows.length
+                        ? adminVipRowsHtml(sortedRows)
+                        : '<p style="color: #888;">No VIP balances yet. Use <strong>Add player</strong> to add someone by profile link.</p>';
+                    contentEl.innerHTML = toolbarWithFilter + body;
+                    wireAdminVipToolbarButtons();
+                    if (adminVipRows.length) bindAdminVipTable(sortedRows);
+                }
+                var _adminVipPullInFlight = false;
+                var _adminVipPullQueued = false;
+                function adminVipPullBalancesAndRender() {
+                    const panel = document.getElementById('admin-tab-vip');
+                    if (!panel || panel.style.display === 'none') return;
+                    if (_adminVipPullInFlight) {
+                        _adminVipPullQueued = true;
+                        return;
+                    }
+                    _adminVipPullInFlight = true;
+                    fn({ apiKey: apiKey }).then(function (res) {
+                        adminVipRows = (res && res.data && res.data.balances) || [];
+                        renderAdminVipBalances();
+                        getUserData(apiKey).then(function (ud) {
+                            if (ud && ud.playerId) clearVipCache(ud.playerId);
+                            updateWelcomeMessage();
+                        });
+                    }).catch(function (e) {
+                        console.error(e);
+                    }).finally(function () {
+                        _adminVipPullInFlight = false;
+                        if (_adminVipPullQueued) {
+                            _adminVipPullQueued = false;
+                            setTimeout(function () { adminVipPullBalancesAndRender(); }, 150);
+                        }
+                    });
+                }
+                window.__adminVipPullBalancesAndRender = adminVipPullBalancesAndRender;
+                if (window.adminVipRefreshInterval) {
+                    clearInterval(window.adminVipRefreshInterval);
+                    window.adminVipRefreshInterval = null;
+                }
+                renderAdminVipBalances();
+                window._adminVipCountdownInterval = setInterval(function () {
+                    const panel = document.getElementById('admin-tab-vip');
+                    if (!panel || panel.style.display === 'none') return;
+                    let anyOverdue = false;
+                    contentEl.querySelectorAll('.admin-next-deduction-countdown[data-until]').forEach(function (el) {
+                        const until = parseInt(el.getAttribute('data-until'), 10);
+                        if (isNaN(until)) return;
+                        const msLeft = until - Date.now();
+                        el.textContent = formatNextDeductionCountdown(Math.max(0, msLeft));
+                        if (msLeft <= 0) anyOverdue = true;
+                    });
+                    if (anyOverdue && typeof window.__adminVipPullBalancesAndRender === 'function') {
+                        const t = Date.now();
+                        if (!window._adminVipOverduePullAt || t - window._adminVipOverduePullAt >= 60000) {
+                            window._adminVipOverduePullAt = t;
+                            window.__adminVipPullBalancesAndRender();
+                        }
+                        if (!window._adminVipOverdueSince) window._adminVipOverdueSince = t;
+                        const overdueFor = t - window._adminVipOverdueSince;
+                        const adminK = (localStorage.getItem('tornApiKey') || '').replace(/[^A-Za-z0-9]/g, '');
+                        if (overdueFor >= 8000 && adminK.length === 16 && !window._adminVipAutoDeductionInFlight) {
+                            window._adminVipAutoDeductionInFlight = true;
+                            var st = document.getElementById('admin-vip-apply-status');
+                            if (st) st.textContent = 'Applying deductions (auto)…';
+                            firebase.functions().httpsCallable('applyVipDeductionsNow')({ apiKey: adminK })
+                                .then(function () {
+                                    if (typeof window.__adminVipPullBalancesAndRender === 'function') {
+                                        return window.__adminVipPullBalancesAndRender();
+                                    }
+                                })
+                                .catch(function (e) {
+                                    console.error('Auto VIP deduction failed', e);
+                                    if (st) st.textContent = (e && e.message) || 'Auto apply failed';
+                                })
+                                .finally(function () {
+                                    window._adminVipAutoDeductionInFlight = false;
+                                    window._adminVipOverdueSince = Date.now();
+                                });
+                        }
+                    } else {
+                        window._adminVipOverduePullAt = 0;
+                        window._adminVipOverdueSince = 0;
+                    }
+                }, 1000);
+
             } catch (e) {
                 console.error('VIP balances load failed:', e);
                 loadingEl.textContent = 'Failed to load VIP balances. ' + (e.message || e.code || '');
@@ -3941,6 +4069,43 @@ document.addEventListener('DOMContentLoaded', () => {
             document.body.removeChild(link);
             URL.revokeObjectURL(url);
         });
+
+        if (preserveTab) {
+            const tabBtn = document.querySelector('.admin-tab-btn[data-tab="' + preserveTab + '"]');
+            if (tabBtn) tabBtn.click();
+        }
+        if (scheduleSheetsRefresh) {
+            const cachedFp = sheetsRefreshCachedFingerprint;
+            fetchAdminUsageLogsFromSheets().then(function (fresh) {
+                if (loadGen !== adminDashboardLoadGen) return;
+                if (!document.getElementById('admin-tab-overview')) return;
+                if (!fresh.length) {
+                    const banner = document.getElementById('admin-usage-load-banner');
+                    if (banner) banner.textContent = 'Spreadsheet returned no usage logs. Still showing the saved copy.';
+                    return;
+                }
+                writeAdminUsageLogsCache(fresh);
+                if (adminUsageLogsFingerprint(fresh) === cachedFp) {
+                    const banner = document.getElementById('admin-usage-load-banner');
+                    if (banner) {
+                        banner.className = 'admin-usage-load-warning admin-usage-load-hint';
+                        banner.textContent = 'Usage logs are up to date.';
+                    }
+                    return;
+                }
+                const activeTab = document.querySelector('.admin-tab-btn.active');
+                const tab = activeTab ? activeTab.getAttribute('data-tab') : '';
+                initAdminDashboard({ logsOverride: fresh, preserveTab: tab });
+            }).catch(function (error) {
+                console.error('Background usage log refresh failed:', error);
+                if (loadGen !== adminDashboardLoadGen) return;
+                const banner = document.getElementById('admin-usage-load-banner');
+                if (banner && document.getElementById('admin-tab-overview')) {
+                    banner.className = 'admin-usage-load-warning';
+                    banner.textContent = 'Could not refresh the spreadsheet. Showing saved usage logs.';
+                }
+            });
+        }
     }
 
     // Make functions globally accessible
@@ -4757,7 +4922,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 };
                 document.head.appendChild(script);
             } else if (page.includes('war-dashboard')) {
-                const buildV = (window.APP_BUILD_VERSION || '20260926j');
+                const buildV = (window.APP_BUILD_VERSION || '20261120b');
                 const loadToolScript = (id, src) => new Promise((resolve) => {
                     if (document.getElementById(id)) {
                         resolve();
@@ -5447,6 +5612,37 @@ document.addEventListener('DOMContentLoaded', () => {
         return rawEstimatedStat;
     }
 
+    /** Fresh TornStats spy fields only. Missing stats stay null so empty columns can be omitted. */
+    function battleStatsFreshBreakdownFields(spy, nowUnix) {
+        const fresh = !!(spy && isBattleStatsTornStatsSpyFresh(spy, nowUnix));
+        return {
+            strength: fresh && spy.strength != null ? spy.strength : null,
+            defense: fresh && spy.defense != null ? spy.defense : null,
+            speed: fresh && spy.speed != null ? spy.speed : null,
+            dexterity: fresh && spy.dexterity != null ? spy.dexterity : null
+        };
+    }
+
+    function battleStatsSpyMapHasFreshBreakdown(spyMap, nowUnix) {
+        if (!spyMap || typeof spyMap !== 'object') return false;
+        const now = Number.isFinite(Number(nowUnix)) ? Number(nowUnix) : Math.floor(Date.now() / 1000);
+        return Object.keys(spyMap).some((id) => {
+            const fields = battleStatsFreshBreakdownFields(spyMap[id], now);
+            return fields.strength != null || fields.defense != null || fields.speed != null || fields.dexterity != null;
+        });
+    }
+
+    const BATTLE_STATS_BREAKDOWN_CSV_COLUMNS = [
+        { key: 'strength', header: 'Strength' },
+        { key: 'defense', header: 'Defence' },
+        { key: 'speed', header: 'Speed' },
+        { key: 'dexterity', header: 'Dexterity' }
+    ];
+
+    function battleStatsCsvColumnsWithData(rows, columns) {
+        return columns.filter((col) => rows.some((row) => row[col.key] != null));
+    }
+
     function battleStatsEscapeHtml(s) {
         return String(s == null ? '' : s)
             .replace(/&/g, '&amp;')
@@ -5566,7 +5762,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setCell('dexterity', fresh && spy?.dexterity != null ? Number(spy.dexterity).toLocaleString() : '—', fresh && spy?.dexterity != null ? spy.dexterity : -1);
         });
         const imported = Object.keys(tornStatsSpyByPlayer || {}).length > 0;
-        setBattleStatsTornStatsColumnsVisible(imported);
+        setBattleStatsTornStatsColumnsVisible(battleStatsSpyMapHasFreshBreakdown(tornStatsSpyByPlayer));
         setBattleStatsEstimateHeaderLabel(imported);
     }
 
@@ -5959,8 +6155,35 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
+    /** Breakdown columns omitted from faction-mail copy when every cell is empty. */
+    const BATTLE_STATS_BREAKDOWN_COPY_COLUMNS = ['strength', 'defense', 'speed', 'dexterity'];
+
+    function battleStatsBreakdownCellHasInformation(cell) {
+        const raw = cell.getAttribute('data-value');
+        if (raw != null && String(raw).trim() !== '') {
+            const n = Number(raw);
+            if (Number.isFinite(n) && n >= 0) return true;
+        }
+        const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text) return false;
+        return !/^(?:-|—|–|n\/a|unknown)$/i.test(text);
+    }
+
+    /** True when the column exists and no row has a real stat (dashes, N/A, or blank). */
+    function battleStatsBreakdownColumnHasNoInformation(tableEl, col) {
+        const th = tableEl.querySelector(`thead th[data-column="${col}"]`);
+        const cells = tableEl.querySelectorAll(`tbody td[data-column="${col}"]`);
+        if (!th && cells.length === 0) return false;
+        if (cells.length === 0) return true;
+        for (let i = 0; i < cells.length; i++) {
+            if (battleStatsBreakdownCellHasInformation(cells[i])) return false;
+        }
+        return true;
+    }
+
     /**
      * Copy a battle-stats table (current DOM order). Excludes listed data-column keys (default FF Score).
+     * Strength, Defence, Speed, and Dexterity are also dropped when every cell in that column is empty.
      * Optional options.copyMeta: { factionName?, toolName?, dateRange? } for a multi-line paste header.
      */
     async function battleStatsCopyTableToClipboard(copyBtn, tableEl, options = {}) {
@@ -5970,6 +6193,9 @@ document.addEventListener('DOMContentLoaded', () => {
             alert('Table not found');
             return;
         }
+        BATTLE_STATS_BREAKDOWN_COPY_COLUMNS.forEach((col) => {
+            if (battleStatsBreakdownColumnHasNoInformation(tableEl, col)) excludeSet.add(col);
+        });
         const showCopied = () => {
             const originalText = copyBtn.textContent;
             const originalBgColor = copyBtn.style.backgroundColor;
@@ -6564,9 +6790,8 @@ document.addEventListener('DOMContentLoaded', () => {
             resultsContainer.innerHTML = tableHtml;
             resultsContainer.style.display = 'block';
             wireBattleStatsActivityPeriodRadios(resultsContainer);
-            // Breakdown columns only after a successful "Import from TornStats" in this session (not from cache alone).
-            setBattleStatsTornStatsColumnsVisible(false);
             const hasSpyPayloadInCache = Object.keys(tornStatsSpyByPlayer || {}).length > 0;
+            setBattleStatsTornStatsColumnsVisible(battleStatsSpyMapHasFreshBreakdown(tornStatsSpyByPlayer));
             setBattleStatsEstimateHeaderLabel(hasSpyPayloadInCache);
 
             // Add sorting functionality (matching consumption tracker style)
@@ -6808,16 +7033,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     const nowUnix = Math.floor(Date.now() / 1000);
                     const tornSpy = tornStatsSpyByPlayer && typeof tornStatsSpyByPlayer === 'object' ? tornStatsSpyByPlayer[id] : null;
                     const effectiveEstimatedStat = getBattleStatsEffectiveEstimate(rawEstimatedStat, tornSpy, nowUnix);
-                    const freshSpy = tornSpy && isBattleStatsTornStatsSpyFresh(tornSpy, nowUnix);
                     return {
                         memberID: id,
                         name: member.name,
                         fairFightScore,
                         rawEstimatedStat: effectiveEstimatedStat,
-                        strength: freshSpy && tornSpy.strength != null ? tornSpy.strength : null,
-                        defense: freshSpy && tornSpy.defense != null ? tornSpy.defense : null,
-                        speed: freshSpy && tornSpy.speed != null ? tornSpy.speed : null,
-                        dexterity: freshSpy && tornSpy.dexterity != null ? tornSpy.dexterity : null
+                        ...battleStatsFreshBreakdownFields(tornSpy, nowUnix)
                     };
                 }).filter(Boolean);
 
@@ -6828,28 +7049,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     return statB - statA;
                 });
 
+                const breakdownCsvColumns = battleStatsCsvColumnsWithData(memberExportData, BATTLE_STATS_BREAKDOWN_CSV_COLUMNS);
                 const csvData = [
                     [`Faction: ${factionName}`],
                     [], // Blank row for spacing
-                    ['Member', 'Estimated Stats', 'Strength', 'Defence', 'Speed', 'Dexterity']
+                    ['Member', 'Estimated Stats', ...breakdownCsvColumns.map((col) => col.header)]
                 ];
                 
                 memberExportData.forEach(data => {
                     const displayEstimatedStat = (data.rawEstimatedStat !== 'N/A') ? data.rawEstimatedStat.toLocaleString() : 'N/A';
-                    const strengthOut = data.strength != null ? Number(data.strength).toLocaleString() : '—';
-                    const defenseOut = data.defense != null ? Number(data.defense).toLocaleString() : '—';
-                    const speedOut = data.speed != null ? Number(data.speed).toLocaleString() : '—';
-                    const dexterityOut = data.dexterity != null ? Number(data.dexterity).toLocaleString() : '—';
                     const linkLabel = window.toolsFormatMemberDisplayLabel({ name: data.name, id: data.memberID }, window.toolsGetShowMemberIdInBrackets()).replace(/"/g, '""');
                     const memberLinkFormula = `=HYPERLINK("https://www.torn.com/profiles.php?XID=${data.memberID}", "${linkLabel}")`;
 
                     csvData.push([
                         memberLinkFormula,
                         displayEstimatedStat,
-                        strengthOut,
-                        defenseOut,
-                        speedOut,
-                        dexterityOut
+                        ...breakdownCsvColumns.map((col) => (
+                            data[col.key] != null ? Number(data[col.key]).toLocaleString() : '—'
+                        ))
                     ]);
                 });
                 
@@ -7223,6 +7440,13 @@ document.addEventListener('DOMContentLoaded', () => {
             return activityB - activityA; // Descending (most active first)
         });
         
+        const tornStatsSpyByPlayer = (window.battleStatsData && window.battleStatsData.tornStatsSpyByPlayer && typeof window.battleStatsData.tornStatsSpyByPlayer === 'object')
+            ? window.battleStatsData.tornStatsSpyByPlayer
+            : {};
+        const activityNowUnix = Math.floor(Date.now() / 1000);
+        const activityHasFreshBreakdown = battleStatsSpyMapHasFreshBreakdown(tornStatsSpyByPlayer, activityNowUnix);
+        const activityHasSpyPayload = Object.keys(tornStatsSpyByPlayer).length > 0;
+
         const incompleteActivityMembers = window.battleStatsLastIncompleteActivityCount || 0;
         const incompleteActivityNotice = incompleteActivityMembers > 0
             ? `<p id="activity-incomplete-notice" style="text-align:center;color:#ffb74d;font-size:13px;margin:-8px 12px 16px;line-height:1.45;max-width:720px;margin-left:auto;margin-right:auto;">${incompleteActivityMembers} member(s) still show &quot;-&quot; after automatic retries — the API didn&apos;t return full timeplayed data for them. Use the <strong>↻</strong> button next to a dash to retry that member, or run <strong>Check Activity</strong> again.</p>`
@@ -7264,12 +7488,16 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
             <!-- Table Wrapper (SCROLLABLE) -->
             <div class="table-scroll-wrapper" style="overflow-x: auto; -webkit-overflow-scrolling: touch;">
-                <table id="membersTable" style="min-width: 860px; font-size: 13px;">
+                <table id="membersTable" style="min-width: ${activityHasFreshBreakdown ? 1320 : 860}px; font-size: 13px;">
                     <thead>
                         <tr>
                             <th data-column="member" style="min-width: 200px; cursor: pointer; text-align: left;">${window.toolsMemberColumnHeaderWrap('<span>Member <span class="sort-indicator"></span></span>', { align: 'flex-start' })}</th>
                             <th data-column="level" style="min-width: 80px; cursor: pointer; text-align: left;">Level <span class="sort-indicator"></span></th>
-                            <th data-column="stats" style="min-width: 150px; cursor: pointer; text-align: left;">Estimated Stats <span class="sort-indicator"></span></th>
+                            <th data-column="stats" style="min-width: 150px; cursor: pointer; text-align: left;">${activityHasSpyPayload ? 'Total Stats' : 'Estimated Stats'} <span class="sort-indicator"></span></th>
+                            <th data-column="strength" style="min-width: 115px; cursor: pointer; text-align: left;">Strength <span class="sort-indicator"></span></th>
+                            <th data-column="defense" style="min-width: 115px; cursor: pointer; text-align: left;">Defence <span class="sort-indicator"></span></th>
+                            <th data-column="speed" style="min-width: 115px; cursor: pointer; text-align: left;">Speed <span class="sort-indicator"></span></th>
+                            <th data-column="dexterity" style="min-width: 115px; cursor: pointer; text-align: left;">Dexterity <span class="sort-indicator"></span></th>
                             <th data-column="ffscore" style="min-width: 100px; cursor: pointer; text-align: left;">FF Score <span class="sort-indicator"></span></th>
                             <th data-column="activity" style="min-width: 120px; cursor: pointer; text-align: left;">Activity (Hours) <span class="sort-indicator">↓</span></th>
                             <th data-column="lastonline" style="min-width: 130px; cursor: pointer; text-align: left;">Last online <span class="sort-indicator"></span></th>
@@ -7286,7 +7514,16 @@ document.addEventListener('DOMContentLoaded', () => {
             const activity = activityHours[id] ?? null;
             
             const rawEstimatedStat = battleStatsEstimates[id] || battleStatsEstimates[memberID] || 'N/A';
-            const displayEstimatedStat = (rawEstimatedStat !== 'N/A') ? rawEstimatedStat.toLocaleString() : 'N/A';
+            const tornStatsSpy = tornStatsSpyByPlayer[id] || null;
+            const breakdown = battleStatsFreshBreakdownFields(tornStatsSpy, activityNowUnix);
+            const effectiveEstimatedStat = getBattleStatsEffectiveEstimate(rawEstimatedStat, tornStatsSpy, activityNowUnix);
+            const displayEstimatedStat = (effectiveEstimatedStat !== 'N/A' && effectiveEstimatedStat != null)
+                ? Number(effectiveEstimatedStat).toLocaleString()
+                : 'N/A';
+            const strengthDisplay = breakdown.strength != null ? Number(breakdown.strength).toLocaleString() : '—';
+            const defenseDisplay = breakdown.defense != null ? Number(breakdown.defense).toLocaleString() : '—';
+            const speedDisplay = breakdown.speed != null ? Number(breakdown.speed).toLocaleString() : '—';
+            const dexterityDisplay = breakdown.dexterity != null ? Number(breakdown.dexterity).toLocaleString() : '—';
             
             const lastUpdatedDate = lastUpdatedTimestamp 
                 ? formatRelativeTime(lastUpdatedTimestamp * 1000) 
@@ -7304,7 +7541,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 <tr data-player-id="${id}">
                     <td data-column="member"><a href="https://www.torn.com/profiles.php?XID=${id}" target="_blank" style="color: #FFD700; text-decoration: none;"${window.toolsMemberLinkAttrs(member.name, id)}>${window.toolsFormatMemberDisplayLabel({ name: member.name, id }, window.toolsGetShowMemberIdInBrackets())}</a></td>
                     <td data-column="level" data-value="${member.level === 'Unknown' ? -1 : member.level}">${member.level}</td>
-                    <td data-column="stats" data-value="${rawEstimatedStat === 'N/A' ? -1 : rawEstimatedStat}">${displayEstimatedStat}</td>
+                    <td data-column="stats" data-value="${effectiveEstimatedStat === 'N/A' || effectiveEstimatedStat == null ? -1 : effectiveEstimatedStat}">${displayEstimatedStat}</td>
+                    <td data-column="strength" data-value="${breakdown.strength != null ? breakdown.strength : -1}">${strengthDisplay}</td>
+                    <td data-column="defense" data-value="${breakdown.defense != null ? breakdown.defense : -1}">${defenseDisplay}</td>
+                    <td data-column="speed" data-value="${breakdown.speed != null ? breakdown.speed : -1}">${speedDisplay}</td>
+                    <td data-column="dexterity" data-value="${breakdown.dexterity != null ? breakdown.dexterity : -1}">${dexterityDisplay}</td>
                     <td data-column="ffscore" data-value="${fairFightScore === 'Unknown' ? -1 : fairFightScore}">${fairFightScore}</td>
                     <td data-column="activity" data-value="${activitySortValue}">${activityCellInner}</td>
                     <td data-column="lastonline" data-value="${lastOnlineSort}">${lastOnlineDisplay}</td>
@@ -7319,6 +7560,8 @@ document.addEventListener('DOMContentLoaded', () => {
         
         resultsContainer.innerHTML = tableHtml;
         resultsContainer.style.display = 'block';
+        setBattleStatsTornStatsColumnsVisible(activityHasFreshBreakdown);
+        setBattleStatsEstimateHeaderLabel(activityHasSpyPayload);
         
         // Store data for comparison (normalize sorted IDs to strings for consistent lookups)
         const sortedMemberIDsStr = sortedMemberIDs.map(id => String(id));
@@ -7330,6 +7573,7 @@ document.addEventListener('DOMContentLoaded', () => {
             factionID,
             ffScores,
             battleStatsEstimates,
+            tornStatsSpyByPlayer,
             lastUpdated,
             periodConfig,
             activityTimestamps: activityTimestamps || window.currentActivityData?.activityTimestamps || null,
@@ -7415,24 +7659,54 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Re-attach event listeners
         document.getElementById('exportCsvBtn').addEventListener('click', () => {
-            const headers = ['Member', 'Level', 'Estimated Stats', 'FF Score', 'Activity (Hours)', 'Last online', 'FFS Last Updated'];
-            let csvContent = headers.join(',') + '\r\n';
-            
-            sortedMemberIDsStr.forEach(memberID => {
+            const exportRows = sortedMemberIDsStr.map(memberID => {
                 const id = String(memberID);
                 const member = membersObject[id] || membersObject[memberID];
                 const fairFightScore = ffScores[id] || ffScores[memberID] || 'Unknown';
                 const rawEstimatedStat = battleStatsEstimates[id] || battleStatsEstimates[memberID] || 'N/A';
-                const displayEstimatedStat = (rawEstimatedStat !== 'N/A') ? rawEstimatedStat.toLocaleString() : 'N/A';
+                const tornSpy = tornStatsSpyByPlayer[id] || null;
+                const effectiveEstimatedStat = getBattleStatsEffectiveEstimate(rawEstimatedStat, tornSpy, activityNowUnix);
+                const displayEstimatedStat = (effectiveEstimatedStat !== 'N/A' && effectiveEstimatedStat != null)
+                    ? Number(effectiveEstimatedStat).toLocaleString()
+                    : 'N/A';
                 const lastUpdatedTimestamp = lastUpdated[id] ?? lastUpdated[memberID];
-                const lastUpdatedDate = lastUpdatedTimestamp 
-                    ? new Date(lastUpdatedTimestamp * 1000).toLocaleString() 
+                const lastUpdatedDate = lastUpdatedTimestamp
+                    ? new Date(lastUpdatedTimestamp * 1000).toLocaleString()
                     : 'N/A';
                 const act = activityHours[id];
                 const activity = typeof act === 'number' ? formatHoursMinutes(act) : '-';
                 const lastOnlineCsv = formatMemberLastOnlineDisplay(member);
-                
-                csvContent += `${window.toolsCsvMemberCell({ name: member.name, id })},${member.level},"${displayEstimatedStat}",${fairFightScore},${activity},"${String(lastOnlineCsv).replace(/"/g, '""')}","${lastUpdatedDate}"\r\n`;
+                return {
+                    id,
+                    member,
+                    fairFightScore,
+                    displayEstimatedStat,
+                    activity,
+                    lastOnlineCsv,
+                    lastUpdatedDate,
+                    ...battleStatsFreshBreakdownFields(tornSpy, activityNowUnix)
+                };
+            });
+            const breakdownCsvColumns = battleStatsCsvColumnsWithData(exportRows, BATTLE_STATS_BREAKDOWN_CSV_COLUMNS);
+            const headers = [
+                'Member',
+                'Level',
+                activityHasSpyPayload ? 'Total Stats' : 'Estimated Stats',
+                ...breakdownCsvColumns.map((col) => col.header),
+                'FF Score',
+                'Activity (Hours)',
+                'Last online',
+                'FFS Last Updated'
+            ];
+            let csvContent = headers.join(',') + '\r\n';
+
+            exportRows.forEach((row) => {
+                const breakdownCells = breakdownCsvColumns.map((col) => {
+                    const value = row[col.key] != null ? Number(row[col.key]).toLocaleString() : '—';
+                    return `"${value}"`;
+                }).join(',');
+                const breakdownPrefix = breakdownCells ? `${breakdownCells},` : '';
+                csvContent += `${window.toolsCsvMemberCell({ name: row.member.name, id: row.id })},${row.member.level},"${row.displayEstimatedStat}",${breakdownPrefix}${row.fairFightScore},${row.activity},"${String(row.lastOnlineCsv).replace(/"/g, '""')}","${row.lastUpdatedDate}"\r\n`;
             });
             
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

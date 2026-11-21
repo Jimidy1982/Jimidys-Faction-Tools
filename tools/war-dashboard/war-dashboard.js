@@ -23,6 +23,7 @@
         enemyPickerMinimised: 'war_dashboard_enemy_picker_minimised',
         enemyFactionIds: 'war_dashboard_enemy_faction_ids',
         enemyFactionIdsArchived: 'war_dashboard_enemy_faction_ids_archived',
+        enemyAutoFactionIds: 'war_dashboard_enemy_auto_faction_ids',
         refreshSectionMinimised: 'war_dashboard_refresh_section_minimised',
         ffSectionMinimised: 'war_dashboard_ff_section_minimised',
         trackOurChain: 'war_dashboard_track_our_chain',
@@ -799,48 +800,94 @@
      * Ranked war enemy for our faction (same idea as War Payout: ongoing, else next upcoming).
      * Returns { war, enemyFactionId, enemyName, kind: 'ongoing' | 'upcoming' } or null.
      */
-    async function getCurrentWarEnemy(apiKey, ourFactionId) {
-        const data = await fetchJson(`https://api.torn.com/v2/faction/${ourFactionId}/rankedwars?key=${apiKey}`);
-        const raw = data.rankedwars || [];
-        const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []);
-        const now = Math.floor(Date.now() / 1000);
+    function parseRankedWarsList(data) {
+        let raw = data && data.rankedwars;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.rankedwars) raw = raw.rankedwars;
+        raw = raw || [];
+        return Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? Object.values(raw) : []);
+    }
 
-        const ongoing = list.find(function (w) {
-            return w.start <= now && (!w.end || w.end >= now);
-        });
-        if (ongoing && ongoing.factions && ongoing.factions.length >= 2) {
-            const enemy = ongoing.factions.find(function (f) {
-                return String(f.id) !== String(ourFactionId);
-            });
-            if (enemy) {
+    function rankedWarFactions(war) {
+        const raw = war && war.factions;
+        if (!raw) return [];
+        const list = Array.isArray(raw) ? raw : Object.values(raw);
+        return list.filter(function (faction) { return faction && typeof faction === 'object'; });
+    }
+
+    function rankedWarFactionId(faction) {
+        if (!faction) return '';
+        const id = faction.id != null ? faction.id : faction.faction_id;
+        return normalizeEnemyFactionId(id);
+    }
+
+    function rankedWarHasWinner(war) {
+        if (!war || war.winner == null || war.winner === '') return false;
+        const winner = Number(war.winner);
+        if (Number.isFinite(winner)) return winner > 0;
+        const text = String(war.winner).trim();
+        return text !== '' && text !== '0';
+    }
+
+    /** A war is still running only when it has started, has not ended, and has no winner. */
+    function rankedWarIsOngoing(war, now) {
+        const start = Number(war && war.start);
+        if (!Number.isFinite(start) || start <= 0 || start > now) return false;
+        if (rankedWarHasWinner(war)) return false;
+        const end = Number(war && war.end);
+        if (Number.isFinite(end) && end > 0 && end < now) return false;
+        return rankedWarFactions(war).length >= 2;
+    }
+
+    function enemyFromRankedWar(war, ourFactionId) {
+        const ourId = normalizeEnemyFactionId(ourFactionId);
+        const factions = rankedWarFactions(war);
+        for (let i = 0; i < factions.length; i++) {
+            const id = rankedWarFactionId(factions[i]);
+            if (id && id !== ourId) {
                 return {
-                    war: ongoing,
-                    enemyFactionId: String(enemy.id),
-                    enemyName: enemy.name || 'Faction ' + enemy.id,
-                    kind: 'ongoing'
+                    id: id,
+                    name: factions[i].name || ('Faction ' + id)
                 };
             }
         }
+        return null;
+    }
 
-        const upcomingCandidates = list.filter(function (w) {
-            return w.start > now && w.factions && w.factions.length >= 2;
+    function latestRankedWar(wars) {
+        let best = null;
+        (wars || []).forEach(function (war) {
+            if (!best || Number(war.start) > Number(best.start)) best = war;
         });
-        upcomingCandidates.sort(function (a, b) {
-            return a.start - b.start;
-        });
-        const upcoming = upcomingCandidates[0];
-        if (upcoming) {
-            const enemy = upcoming.factions.find(function (f) {
-                return String(f.id) !== String(ourFactionId);
-            });
-            if (enemy) {
-                return {
-                    war: upcoming,
-                    enemyFactionId: String(enemy.id),
-                    enemyName: enemy.name || 'Faction ' + enemy.id,
-                    kind: 'upcoming'
-                };
-            }
+        return best;
+    }
+
+    async function getCurrentWarEnemy(apiKey, ourFactionId) {
+        const data = await fetchJson(`https://api.torn.com/v2/faction/${ourFactionId}/rankedwars?key=${apiKey}`);
+        const list = parseRankedWarsList(data);
+        const now = Math.floor(Date.now() / 1000);
+        const ongoing = latestRankedWar(list.filter(function (war) { return rankedWarIsOngoing(war, now); }));
+        const ongoingEnemy = ongoing ? enemyFromRankedWar(ongoing, ourFactionId) : null;
+        if (ongoing && ongoingEnemy) {
+            return {
+                war: ongoing,
+                enemyFactionId: ongoingEnemy.id,
+                enemyName: ongoingEnemy.name,
+                kind: 'ongoing'
+            };
+        }
+
+        const upcoming = latestRankedWar(list.filter(function (war) {
+            const start = Number(war && war.start);
+            return Number.isFinite(start) && start > now && rankedWarFactions(war).length >= 2;
+        }).sort(function (a, b) { return Number(a.start) - Number(b.start); }).slice(0, 1));
+        const upcomingEnemy = upcoming ? enemyFromRankedWar(upcoming, ourFactionId) : null;
+        if (upcoming && upcomingEnemy) {
+            return {
+                war: upcoming,
+                enemyFactionId: upcomingEnemy.id,
+                enemyName: upcomingEnemy.name,
+                kind: 'upcoming'
+            };
         }
 
         return null;
@@ -4338,11 +4385,41 @@
         return String(value || '').replace(/\D/g, '').trim();
     }
 
-    function getStoredEnemyFactionIds() {
+    function readStoredFactionIdList(key) {
         const ids = [];
         try {
+            const raw = localStorage.getItem(key);
+            if (!raw) return ids;
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return ids;
+            parsed.forEach(function (id) {
+                const clean = normalizeEnemyFactionId(id);
+                if (clean && !ids.includes(clean)) ids.push(clean);
+            });
+        } catch (e) { /* ignore */ }
+        return ids;
+    }
+
+    function writeStoredFactionIdList(key, ids) {
+        const clean = [];
+        (ids || []).forEach(function (id) {
+            const normalized = normalizeEnemyFactionId(id);
+            if (normalized && !clean.includes(normalized)) clean.push(normalized);
+        });
+        try {
+            if (clean.length) localStorage.setItem(key, JSON.stringify(clean));
+            else localStorage.removeItem(key);
+        } catch (e) { /* ignore */ }
+        return clean;
+    }
+
+    function getStoredEnemyFactionIds() {
+        const ids = [];
+        let sawListKey = false;
+        try {
             const rawList = localStorage.getItem(STORAGE_KEYS.enemyFactionIds);
-            if (rawList) {
+            if (rawList != null) {
+                sawListKey = true;
                 const parsed = JSON.parse(rawList);
                 if (Array.isArray(parsed)) {
                     parsed.forEach(id => {
@@ -4351,12 +4428,20 @@
                     });
                 }
             }
-        } catch (e) { /* ignore */ }
-        if (!ids.length) {
+        } catch (e) { /* ignore a broken list and fall through to the old single id */ }
+        if (!sawListKey && !ids.length) {
             const legacy = normalizeEnemyFactionId(localStorage.getItem(STORAGE_KEYS.enemyFactionId) || '');
             if (legacy) ids.push(legacy);
         }
         return pinWarEnemyIdFirst(ids);
+    }
+
+    function getAutoEnemyFactionIds() {
+        return readStoredFactionIdList(STORAGE_KEYS.enemyAutoFactionIds);
+    }
+
+    function setAutoEnemyFactionIds(ids) {
+        return writeStoredFactionIdList(STORAGE_KEYS.enemyAutoFactionIds, ids);
     }
 
     function getArchivedEnemyFactionIds() {
@@ -4446,6 +4531,10 @@
         if (ids.includes(clean)) return { ok: true, ids };
         if (ids.length >= MAX_ENEMY_FACTIONS) return { ok: false, message: 'You can add up to 3 enemy factions. Remove or archive one first.' };
         ids.push(clean);
+        // A faction the user adds is their choice, even if it was previously inserted for a war.
+        setAutoEnemyFactionIds(getAutoEnemyFactionIds().filter(function (existing) {
+            return existing !== clean;
+        }));
         // If restoring from archive, drop from archived
         setArchivedEnemyFactionIds(getArchivedEnemyFactionIds().filter(function (existing) {
             return existing !== clean;
@@ -4482,43 +4571,61 @@
      * If that would exceed 3, auto-archive overflow non-war enemies and optionally open a chooser.
      */
     function ensureWarEnemyInActiveList(currentWarEnemy) {
-        if (!currentWarEnemy || !currentWarEnemy.enemyFactionId) {
-            pinnedWarEnemyFactionId = null;
-            return { changed: false, needsChooser: false };
-        }
-        const warId = normalizeEnemyFactionId(currentWarEnemy.enemyFactionId);
-        if (!warId) {
-            pinnedWarEnemyFactionId = null;
-            return { changed: false, needsChooser: false };
-        }
-        pinnedWarEnemyFactionId = warId;
-        if (currentWarEnemy.enemyName) setCachedFactionName(warId, currentWarEnemy.enemyName);
+        const warId = currentWarEnemy ? normalizeEnemyFactionId(currentWarEnemy.enemyFactionId) : '';
+        if (!warId) pinnedWarEnemyFactionId = null;
+        else pinnedWarEnemyFactionId = warId;
+        if (warId && currentWarEnemy.enemyName) setCachedFactionName(warId, currentWarEnemy.enemyName);
 
-        const beforeActive = getStoredEnemyFactionIds();
+        const autoBefore = getAutoEnemyFactionIds();
+        const storedBefore = getStoredEnemyFactionIds();
+        // Drop a faction we added for an older war. Factions the user added stay.
+        let active = storedBefore.filter(function (id) {
+            return id === warId || autoBefore.indexOf(id) < 0;
+        });
+        const userAlreadyChoseWar = !!(warId && storedBefore.includes(warId) && autoBefore.indexOf(warId) < 0);
+        let auto = warId && autoBefore.includes(warId) && !userAlreadyChoseWar ? [warId] : [];
+
         const beforeArchived = getArchivedEnemyFactionIds();
         let archived = beforeArchived.filter(function (id) { return id !== warId; });
-        const nonWar = beforeActive.filter(function (id) { return id !== warId; });
+        if (!warId) {
+            setAutoEnemyFactionIds(auto);
+            const changed = active.join(',') !== storedBefore.join(',');
+            if (changed) setStoredEnemyFactionIds(active);
+            return { changed: changed, needsChooser: false };
+        }
+
+        const nonWar = active.filter(function (id) { return id !== warId; });
         const maxNonWar = MAX_ENEMY_FACTIONS - 1;
 
-        if (beforeActive.includes(warId) && beforeActive[0] === warId && beforeArchived.indexOf(warId) < 0) {
-            return { changed: false, needsChooser: false, warId: warId };
+        if (active.includes(warId) && active[0] === warId && beforeArchived.indexOf(warId) < 0 && nonWar.length <= maxNonWar) {
+            setAutoEnemyFactionIds(auto);
+            const changed = active.join(',') !== storedBefore.join(',') || archived.join(',') !== beforeArchived.join(',');
+            if (changed) {
+                setStoredEnemyFactionIds(active);
+                setArchivedEnemyFactionIds(archived);
+            }
+            return { changed: changed, needsChooser: false, warId: warId };
         }
 
         if (nonWar.length <= maxNonWar) {
             const nextActive = [warId].concat(nonWar);
+            if (!userAlreadyChoseWar && auto.indexOf(warId) < 0) auto = [warId];
+            setAutoEnemyFactionIds(auto);
             setStoredEnemyFactionIds(nextActive);
             setArchivedEnemyFactionIds(archived);
-            const changed = nextActive.join(',') !== beforeActive.join(',') || archived.join(',') !== beforeArchived.join(',');
+            const changed = nextActive.join(',') !== storedBefore.join(',') || archived.join(',') !== beforeArchived.join(',');
             return { changed: changed, needsChooser: false, warId: warId };
         }
 
-        // Over capacity: keep first maxNonWar non-war temporarily; archive the rest.
+        // Over capacity: keep the first non-war factions and archive the rest.
         const keepNonWar = nonWar.slice(0, maxNonWar);
         const overflow = nonWar.slice(maxNonWar);
         overflow.forEach(function (id) {
             if (!archived.includes(id)) archived.push(id);
         });
         const nextActive = [warId].concat(keepNonWar);
+        if (!userAlreadyChoseWar) auto = [warId];
+        setAutoEnemyFactionIds(auto);
         setStoredEnemyFactionIds(nextActive);
         setArchivedEnemyFactionIds(archived);
         return {
@@ -5349,6 +5456,7 @@
         try {
             localStorage.removeItem(STORAGE_KEYS.enemyFactionIds);
             localStorage.removeItem(STORAGE_KEYS.enemyFactionId);
+            localStorage.removeItem(STORAGE_KEYS.enemyAutoFactionIds);
         } catch (e) { /* ignore */ }
         const idInput = document.getElementById('war-dashboard-enemy-faction-id');
         if (idInput) idInput.value = '';

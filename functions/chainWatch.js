@@ -1466,12 +1466,11 @@ function discordWatcherLabel(watcher, byTornId, preview) {
 }
 
 function discordShiftBlock(slot, byTornId, preview) {
-  const when = '`' + formatTctRange(slot.start, slot.end) + '` · <t:' + slot.start + ':t>';
   const names = slot.watchers.map((w) => discordWatcherLabel(w, byTornId, preview)).join('  ·  ');
-  return when + '\n' + (names || '—');
+  return '**' + formatTctRange(slot.start, slot.end) + '** · your time <t:' + slot.start + ':t> · ' + (names || '—');
 }
 
-function chainWatchDiscordCard({ factionId, chainName, title, intro, sections, footer, timestampSec }) {
+function chainWatchDiscordCard({ factionId, chainName, title, intro, sections, footer }) {
   const lines = [];
   if (intro) lines.push(intro);
   sections.forEach((section) => {
@@ -1488,7 +1487,6 @@ function chainWatchDiscordCard({ factionId, chainName, title, intro, sections, f
     thumbnail: { url: CHAIN_WATCH_MARK_URL },
     footer: { text: footer },
   };
-  if (timestampSec) card.timestamp = new Date(timestampSec * 1000).toISOString();
   return card;
 }
 
@@ -1558,7 +1556,6 @@ exports.chainWatchDiscordTest = onCall(callableOpts({ maxInstances: 5 }), async 
             ),
             sections,
             footer: 'Test only',
-            timestampSec: next ? next.start : nowSec,
           }),
         ],
         components: [chainWatchSignupRow(fid)],
@@ -1622,13 +1619,7 @@ exports.chainWatchDiscordNudge = onSchedule(
                     {
                       heading: 'Coming up',
                       level: 1,
-                      body:
-                        '`' +
-                        formatTctRange(slot.start, slot.end) +
-                        '` · <t:' +
-                        slot.start +
-                        ':t>\n' +
-                        slot.watchers.map((w) => discordWatcherLabel(w, byTornId, false)).join('  ·  '),
+                      body: discordShiftBlock(slot, byTornId, false),
                     },
                     {
                       heading: 'Following shifts',
@@ -1639,7 +1630,6 @@ exports.chainWatchDiscordNudge = onSchedule(
                     },
                   ],
                   footer: 'TCT',
-                  timestampSec: slot.start,
                 }),
               ],
               components: [chainWatchSignupRow(doc.id)],

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Jimidy's Faction Tools</title>
-    <link rel="stylesheet" href="styles/styles.css?v=20261108a">
+    <link rel="stylesheet" href="styles/styles.css?v=20261120a">
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon.svg">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon.svg">
@@ -14,20 +14,34 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-functions-compat.js"></script>
-    <script src="firebase-config.js?v=20261029d"></script>
+    <script src="firebase-config.js?v=20261120b"></script>
 </head>
 <body>
     <button class="mobile-nav-toggle" id="mobileNavToggle" aria-label="Toggle navigation menu">☰</button>
     <header class="app-site-header">
       <div class="app-site-header-inner">
         <h1 class="app-site-header-title">Jimidy's Faction Tools</h1>
-        <a
-          class="app-header-feedback-link"
-          href="https://www.torn.com/forums.php#/p=threads&amp;f=67&amp;t=16480838&amp;b=0&amp;a=0&amp;start=60&amp;to=27274788"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open Jimidy's feedback thread on the Torn forums"
-        >Feedback &amp; suggestions</a>
+        <div class="app-header-actions">
+          <a
+            class="app-header-feedback-link"
+            href="https://www.torn.com/forums.php#/p=threads&amp;f=67&amp;t=16480838&amp;b=0&amp;a=0&amp;start=60&amp;to=27274788"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open Jimidy's feedback thread on the Torn forums"
+          >Feedback &amp; suggestions</a>
+          <a
+            class="app-header-discord-link"
+            href="https://discord.gg/X9qQ225BV"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Join the Jimidy's Faction Tools Discord"
+          >
+            <svg class="app-header-discord-logo" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path fill="currentColor" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/>
+            </svg>
+            Discord
+          </a>
+        </div>
       </div>
     </header>
     <div class="dashboard-layout">
@@ -137,6 +151,6 @@
             Questions or feedback? <a href="#" id="contactProfileLink" target="_blank" rel="noopener noreferrer">Contact Jimidy on Torn</a>
         </p>
     </footer>
-    <script src="app.js?v=20261029d"></script>
+    <script src="app.js?v=20261120b"></script>
 </body>
 </html> 
