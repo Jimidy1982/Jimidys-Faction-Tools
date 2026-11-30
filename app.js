@@ -5002,7 +5002,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const oldScript = document.getElementById('recruitment-script');
                 if (oldScript) oldScript.remove();
                 const script = document.createElement('script');
-                script.src = 'tools/recruitment/recruitment.js';
+                script.src = 'tools/recruitment/recruitment.js?v=' + encodeURIComponent(window.APP_BUILD_VERSION || Date.now());
                 script.id = 'recruitment-script';
                 script.onload = () => {
                     if (typeof initRecruitment === 'function') initRecruitment();

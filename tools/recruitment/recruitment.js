@@ -5,7 +5,7 @@
 (function () {
     'use strict';
 
-    const TORNDOWN_CACHE_KEY = 'recruitment_torndown_faclist_v4';
+    const TORNDOWN_CACHE_KEY = 'recruitment_torndown_faclist_v5';
     const TORNDOWN_CACHE_HOURS = 6;
     const TORNDOWN_URL = 'https://torndown.eu/facList.csv';
 
@@ -231,8 +231,12 @@
         const nameHeader = getHeader(['^name$', 'faction[_\\s]?name']) || 'name';
         const rankHeader = getHeader(['^rank$', 'tier']) || 'rank';
         const divisionHeader = getHeader(['^division$', 'div', 'rank[_\\s]?division', 'tier[_\\s]?div']);
-        const leaderHeader = getHeader(['leader_name', 'leader[_\\s]?name']) || getHeader(['leader', 'leader[_\\s]?id', 'leaderid']) || 'leader';
         const respectHeader = getHeader(['respect', '^rep$']) || 'respect';
+        // Exact names: a loose /leader/ match also hits leader_name, co_leader, and leader_last_action.
+        const leaderIdHeader = csvColumn(headers, 'leader');
+        const leaderNameHeader = csvColumn(headers, 'leader_name');
+        const coLeaderIdHeader = csvColumn(headers, 'co_leader');
+        const coLeaderNameHeader = csvColumn(headers, 'co_leader_name');
 
         rows.forEach(row => {
             const rawId = row[idHeader];
@@ -245,10 +249,19 @@
                     rankStr = rankStr ? `${rankStr} ${divStr}` : divStr;
                 }
             }
+            const leaderCell = cellText(row, leaderIdHeader);
+            const leaderId = factionPersonId(leaderCell);
+            const leaderName = cellText(row, leaderNameHeader) || (leaderId ? '' : leaderCell);
+            const coCell = cellText(row, coLeaderIdHeader);
+            const coLeaderId = factionPersonId(coCell);
+            const coLeaderName = cellText(row, coLeaderNameHeader) || (coLeaderId ? '' : coCell);
             map[id] = {
                 name: String(row[nameHeader] != null ? row[nameHeader] : '').trim(),
                 rank: rankStr,
-                leader: String(row[leaderHeader] != null ? row[leaderHeader] : '').trim(),
+                leader: leaderName,
+                leaderId,
+                coLeader: coLeaderName,
+                coLeaderId,
                 respect: String(row[respectHeader] != null ? row[respectHeader] : '').trim()
             };
         });
@@ -287,19 +300,57 @@
         });
     }
 
-    /** Ranked war report member `position` — Torn uses fixed labels "Leader" and "Co-leader" only. */
+    /** Exact CSV header (case-insensitive). Avoids /leader/ also matching leader_name and co_leader. */
+    function csvColumn(headers, name) {
+        const want = String(name).trim().toLowerCase();
+        return headers.find(h => String(h).trim().toLowerCase() === want) || null;
+    }
+
+    function cellText(row, header) {
+        if (!header || !row) return '';
+        return String(row[header] != null ? row[header] : '').trim();
+    }
+
+    /** Torn user id from a facList cell. Blank and 0 mean "no one". */
+    function factionPersonId(raw) {
+        const s = String(raw != null ? raw : '').trim();
+        if (!/^\d+$/.test(s) || s === '0') return '';
+        return s;
+    }
+
+    function samePlayerName(a, b) {
+        const left = String(a || '').trim().toLowerCase();
+        const right = String(b || '').trim().toLowerCase();
+        return left.length > 0 && left === right;
+    }
+
+    /**
+     * War-report members have no position. Leader / co-leader come from torndown
+     * (id, then name). A position label is only a fallback if a report ever includes one.
+     */
     function getRankedWarMemberPosition(m) {
         if (!m || typeof m !== 'object') return '';
         const raw = m.position ?? m.Position ?? '';
         return String(raw).trim();
     }
 
-    function isCoLeaderFactionPosition(pos) {
-        return String(pos).trim() === 'Co-leader';
+    function leadershipRoleFromPosition(pos) {
+        const p = String(pos || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (p === 'leader') return 'leader';
+        if (p === 'co-leader' || p === 'co leader' || p === 'coleader') return 'coleader';
+        return '';
     }
 
-    function isLeaderFactionPosition(pos) {
-        return String(pos).trim() === 'Leader';
+    function memberLeadership(pid, name, rolePos, facInfo) {
+        const fromPos = leadershipRoleFromPosition(rolePos);
+        const info = facInfo || {};
+        const isLeader = fromPos === 'leader'
+            || (!!info.leaderId && pid === String(info.leaderId))
+            || samePlayerName(name, info.leader);
+        const isCoLeader = fromPos === 'coleader'
+            || (!!info.coLeaderId && pid === String(info.coLeaderId))
+            || samePlayerName(name, info.coLeader);
+        return { isLeader, isCoLeader };
     }
 
     /** Fetch single war report torn/{warId}?selections=rankedwarreport (used when not batching). */
@@ -391,7 +442,6 @@
             const facInfo = factionMap[fid];
             if (selectedRanks.length && (!facInfo || !facInfo.rank || !rankMatchesSelected(facInfo.rank, selectedRanks))) continue;
             const members = getMembersList(fac);
-            const leaderName = (facInfo && facInfo.leader) ? String(facInfo.leader).trim() : '';
             for (const m of members) {
                 const rawId = m.id ?? m.user_id;
                 const pid = rawId != null ? String(rawId).trim() : '';
@@ -401,7 +451,8 @@
                 const attacks = parseInt(m.attacks || 0, 10) || 0;
                 const level = parseInt(m.level || 0, 10) || 0;
                 const name = (m.name || '').trim() || pid;
-                if (leaderName && name === leaderName) {
+                const role = memberLeadership(pid, name, getRankedWarMemberPosition(m), facInfo);
+                if (role.isLeader) {
                     leaderWarHits[fid] = (leaderWarHits[fid] || 0) + attacks;
                 }
                 if (!playerMap[pid]) {
@@ -422,9 +473,8 @@
                         isFactionCoLeader: false
                     };
                 }
-                const rolePos = getRankedWarMemberPosition(m);
-                if (isCoLeaderFactionPosition(rolePos)) playerMap[pid].isFactionCoLeader = true;
-                else if (isLeaderFactionPosition(rolePos)) playerMap[pid].isFactionLeader = true;
+                if (role.isLeader) playerMap[pid].isFactionLeader = true;
+                if (role.isCoLeader) playerMap[pid].isFactionCoLeader = true;
 
                 playerMap[pid].warHits += attacks;
                 if (score > playerMap[pid].warScore) {
