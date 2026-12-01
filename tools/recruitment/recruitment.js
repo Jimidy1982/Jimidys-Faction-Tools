@@ -1,6 +1,6 @@
 /**
  * Recruitment Tool: find potential recruits from recent ranked wars.
- * Uses torn/?selections=rankedwars (game-wide), torndown.eu/facList.csv (rank, leader, respect), and war reports for player lists.
+ * Uses v2 faction/warfareranked (game-wide), torndown.eu/facList.csv (rank, leader, respect), and v2 ranked war reports for player lists.
  */
 (function () {
     'use strict';
@@ -272,19 +272,98 @@
         return map;
     }
 
-    /** Fetch torn/?selections=rankedwars; return array of wars sorted by end desc. */
-    async function fetchTornRankedWars(apiKey) {
-        const url = `https://api.torn.com/torn/?selections=rankedwars&key=${apiKey}`;
+    function tornErrorMessage(data) {
+        if (!data || !data.error) return '';
+        const err = data.error;
+        if (typeof err === 'string') return err;
+        return err.error || err.message || 'Torn API error';
+    }
+
+    /** v2 returns factions as an array. The rest of this tool keys them by faction id. */
+    function factionsToIdMap(factions) {
+        if (!factions) return {};
+        if (!Array.isArray(factions)) return factions;
+        const map = {};
+        factions.forEach(fac => {
+            if (!fac || typeof fac !== 'object') return;
+            const id = fac.id != null ? fac.id : fac.faction_id;
+            if (id == null || String(id).trim() === '') return;
+            map[String(id)] = fac;
+        });
+        return map;
+    }
+
+    function normalizeListedWar(w, fallbackId) {
+        if (!w || typeof w !== 'object') return null;
+        const warId = String(w.id != null ? w.id : (w.war_id != null ? w.war_id : fallbackId || '')).trim();
+        if (!warId || warId === 'undefined') return null;
+        const nested = w.war && typeof w.war === 'object' ? w.war : null;
+        const war = {
+            start: nested && nested.start != null ? nested.start : (w.start || 0),
+            end: nested && nested.end != null ? nested.end : (w.end || 0),
+            winner: nested && nested.winner != null ? nested.winner : (w.winner != null ? w.winner : null)
+        };
+        if (!(Number(war.end) > 0)) return null;
+        return { warId, factions: factionsToIdMap(w.factions), war };
+    }
+
+    /** v2 rankedwarreport is flat (end/winner on the report, factions as an array). */
+    function normalizeRankedWarReport(data) {
+        if (!data || data.error) return null;
+        const report = data.rankedwarreport || (data.factions ? data : null);
+        if (!report || !report.factions) return null;
+        const factions = factionsToIdMap(report.factions);
+        if (!Object.keys(factions).length) return null;
+        const nested = report.war && typeof report.war === 'object' ? report.war : null;
+        const war = {
+            start: nested && nested.start != null ? nested.start : (report.start || 0),
+            end: nested && nested.end != null ? nested.end : (report.end || 0),
+            winner: nested && nested.winner != null ? nested.winner : (report.winner != null ? report.winner : null)
+        };
+        return { factions, war, start: report.start, end: report.end, winner: report.winner, id: report.id };
+    }
+
+    /**
+     * Game-wide finished wars. torn/?selections=rankedwars is closed and comes back empty;
+     * v2 faction/warfareranked is the replacement. `limit` is how many finished wars to return.
+     */
+    async function fetchTornRankedWars(apiKey, limit) {
+        const want = Math.max(1, Math.min(500, parseInt(limit, 10) || 100));
+        const pageSize = 100;
+        const out = [];
+        const seen = new Set();
+        let to = null;
         const fn = window.fetchWithRateLimit;
-        const data = fn ? await fn(url) : await fetch(url).then(r => r.json());
-        if (data.error) throw new Error(data.error.error || 'Torn API error');
-        const raw = data.rankedwars || {};
-        const list = Object.entries(raw).map(([warId, w]) => ({
-            warId,
-            factions: w.factions || {},
-            war: w.war || {}
-        })).filter(w => w.war && w.war.end > 0).sort((a, b) => (b.war.end || 0) - (a.war.end || 0));
-        return list;
+
+        while (out.length < want) {
+            const n = Math.min(pageSize, want - out.length);
+            let url = `https://api.torn.com/v2/faction/warfareranked?limit=${n}&key=${encodeURIComponent(apiKey)}`;
+            if (to != null) url += `&to=${encodeURIComponent(to)}`;
+            const data = fn ? await fn(url) : await fetch(url).then(r => r.json());
+            const err = tornErrorMessage(data);
+            if (err) throw new Error(err);
+            const raw = (data && (data.warfareranked || data.rankedwars)) || [];
+            const rawList = Array.isArray(raw)
+                ? raw
+                : Object.entries(raw).map(([id, w]) => Object.assign({}, w, { id: w && w.id != null ? w.id : id }));
+            const page = rawList.map(w => normalizeListedWar(w)).filter(Boolean);
+            let added = 0;
+            for (const w of page) {
+                if (seen.has(w.warId)) continue;
+                seen.add(w.warId);
+                out.push(w);
+                added++;
+                if (out.length >= want) break;
+            }
+            if (!added || rawList.length < n) break;
+            const oldestEnd = Number(page[page.length - 1] && page[page.length - 1].war && page[page.length - 1].war.end) || 0;
+            if (!oldestEnd) break;
+            if (to != null && oldestEnd >= to) break;
+            to = oldestEnd;
+        }
+
+        out.sort((a, b) => (b.war.end || 0) - (a.war.end || 0));
+        return out;
     }
 
     /** Normalise members to array (API may return object keyed by player id). Preserve id from key when object. */
@@ -353,15 +432,16 @@
         return { isLeader, isCoLeader };
     }
 
-    /** Fetch single war report torn/{warId}?selections=rankedwarreport (used when not batching). */
+    /** Fetch one ranked war report. v2 path is faction/{warId}/rankedwarreport. */
     async function fetchWarReport(apiKey, warId, progressOpts) {
-        const url = `https://api.torn.com/torn/${warId}?selections=rankedwarreport&key=${apiKey}`;
+        const url = `https://api.torn.com/v2/faction/${encodeURIComponent(warId)}/rankedwarreport?key=${encodeURIComponent(apiKey)}`;
         const fn = window.fetchWithRateLimit;
         const data = fn
             ? await fn(url, progressOpts)
             : await fetch(url).then(r => r.json());
-        if (data.error) throw new Error(data.error.error || 'Torn API error');
-        return data.rankedwarreport || null;
+        const err = tornErrorMessage(data);
+        if (err) throw new Error(err);
+        return normalizeRankedWarReport(data);
     }
 
     const FETCH_MORE_INCREMENT = 50;
@@ -511,7 +591,7 @@
         }
 
         const requests = warsToProcess.map(w => ({
-            url: `https://api.torn.com/torn/${w.warId}?selections=rankedwarreport&key=${apiKey}`,
+            url: `https://api.torn.com/v2/faction/${encodeURIComponent(w.warId)}/rankedwarreport?key=${encodeURIComponent(apiKey)}`,
             warId: w.warId
         }));
 
@@ -528,7 +608,7 @@
 
         for (let i = 0; i < (results && results.length) ? results.length : 0; i++) {
             const r = results[i];
-            const report = (r && r.success && r.data) ? (r.data.rankedwarreport || null) : null;
+            const report = (r && r.success && r.data) ? normalizeRankedWarReport(r.data) : null;
             const wid = warsToProcess[i] && warsToProcess[i].warId;
             processOneWarReport(report, opts, wid);
         }
@@ -839,13 +919,19 @@
             try {
                 const count = Math.max(1, Math.min(500, parseInt(document.getElementById('recruitment-war-count')?.value || '100', 10)));
                 const [wars, facList] = await Promise.all([
-                    fetchTornRankedWars(apiKey),
+                    fetchTornRankedWars(apiKey, count),
                     fetchTorndownFacList()
                 ]);
                 rankedWarsList = wars.slice(0, count);
                 quickListTotal = wars.length;
                 factionMap = facList;
-                setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (torndown).`);
+                if (!rankedWarsList.length) {
+                    setError('Torn returned no finished ranked wars.');
+                    setStatus('recruitment-step1-status', `Loaded 0 wars and ${Object.keys(factionMap).length} factions (torndown).`);
+                } else {
+                    setError('');
+                    setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (torndown).`);
+                }
                 setProgress(false);
                 renderRankCheckboxes();
                 updateFetchButtonVisibility();
@@ -870,7 +956,10 @@
         buildListBtn?.addEventListener('click', async () => {
             const apiKey = getApiKey();
             if (!apiKey) { setError('Please enter your API key in the sidebar.'); return; }
-            if (!rankedWarsList.length) { setError('Run Step 1 first.'); return; }
+            if (!rankedWarsList.length) {
+                setError(factionMap && Object.keys(factionMap).length ? 'Torn returned no finished wars. Fetch wars again.' : 'Run Step 1 first.');
+                return;
+            }
 
             setError('');
             const winnerFilter = document.getElementById('recruitment-winner-filter')?.value || 'both';
@@ -942,7 +1031,7 @@
             setProgress(true, 'Fetching more wars…', '');
             let allWars;
             try {
-                allWars = await fetchTornRankedWars(apiKey);
+                allWars = await fetchTornRankedWars(apiKey, Math.min(500, rankedWarsList.length + FETCH_MORE_INCREMENT));
             } catch (e) {
                 setError(e.message || 'Failed to fetch wars.');
                 setProgress(false);
