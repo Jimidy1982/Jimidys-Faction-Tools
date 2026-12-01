@@ -27,7 +27,8 @@
         sortKey: 'recruitment_sort_key',
         sortDir: 'recruitment_sort_dir',
         clickedPlayers: 'recruitment_clicked_players',
-        battleStatsCache: 'recruitment_battle_stats_cache'
+        battleStatsCache: 'recruitment_battle_stats_cache',
+        buildCache: 'recruitment_build_cache_v1'
     };
 
     const BATTLE_STATS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -148,6 +149,8 @@
     let quickListTotal = 0;  // total wars returned by Torn rankedwars API (so we know when quick list is exhausted)
     let factionMap = {};     // factionId -> { name, rank, leader, respect }
     let playerList = [];     // { id, name, level, warHits, warScore, factionId, factionName, factionRank, respect, leader, ff, bs, isFactionLeader?, isFactionCoLeader? }
+    let recruitmentBuildRunning = false;
+    let recruitmentTableTimer = null;
 
     function getApiKey() {
         return (localStorage.getItem('tornApiKey') || '').trim();
@@ -473,8 +476,8 @@
     async function fetchOlderWarsByWarId(apiKey, opts, progressOpts, batchSize) {
         const maxToAdd = Math.max(1, Math.min(500, parseInt(batchSize, 10) || OLDER_WARS_BATCH));
         if (!rankedWarsList.length) return 0;
-        const oldest = rankedWarsList[rankedWarsList.length - 1];
-        let nextId = parseInt(String(oldest.warId), 10) - 1;
+        const loadedIds = rankedWarsList.map(w => parseInt(String(w.warId), 10)).filter(n => Number.isFinite(n) && n > 0);
+        let nextId = (loadedIds.length ? Math.min.apply(null, loadedIds) : 0) - 1;
         if (!Number.isFinite(nextId) || nextId < 1) return 0;
 
         let added = 0;
@@ -482,7 +485,7 @@
         const existingIds = new Set(rankedWarsList.map(w => String(w.warId)));
 
         while (added < maxToAdd && consecutiveFails < OLDER_WARS_MAX_CONSECUTIVE_FAILS) {
-            if (existingIds.has(String(nextId))) {
+            if (existingIds.has(String(nextId)) || (opts.doneWarIds && opts.doneWarIds.has(String(nextId)))) {
                 nextId--;
                 continue;
             }
@@ -499,7 +502,7 @@
                     rankedWarsList.push(entry);
                     rankedWarsList.sort((a, b) => (b.war.end || 0) - (a.war.end || 0));
                     existingIds.add(String(nextId));
-                    processOneWarReport(report, opts, String(nextId));
+                    rememberFinishedWar(report, opts, String(nextId));
                     added++;
                     consecutiveFails = 0;
                 } else {
@@ -590,52 +593,161 @@
         }
     }
 
-    /** Process a list of wars and merge into existing playerMap and leaderWarHits. Uses app batching for speed. */
+    /** Rank, winner, and min score change who a war report contributes. A saved build is only reused when these match. */
+    function recruitmentFilterKey() {
+        const ranks = getSelectedRanks().slice().sort().join(',');
+        const winner = document.getElementById('recruitment-winner-filter')?.value || 'both';
+        const minScore = getBuildMinScore();
+        return winner + '|' + String(minScore) + '|' + ranks;
+    }
+
+    function loadRecruitmentBuildCache() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEYS.buildCache);
+            if (!raw) return null;
+            const data = JSON.parse(raw);
+            if (!data || data.filterKey !== recruitmentFilterKey()) return null;
+            if (!Array.isArray(data.players) || !Array.isArray(data.doneWarIds)) return null;
+            return data;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveRecruitmentBuildCache(doneWarIds, playerMap, leaderWarHits) {
+        const payload = {
+            at: Date.now(),
+            filterKey: recruitmentFilterKey(),
+            doneWarIds: Array.from(doneWarIds),
+            players: Object.values(playerMap),
+            leaderWarHits: leaderWarHits || {}
+        };
+        try {
+            localStorage.setItem(STORAGE_KEYS.buildCache, JSON.stringify(payload));
+        } catch (e) { /* ignore quota errors; the in-memory list is still shown */ }
+    }
+
+    function seedRecruitmentBuild() {
+        const playerMap = {};
+        const leaderWarHits = {};
+        const doneWarIds = new Set();
+        const cache = loadRecruitmentBuildCache();
+        if (!cache) return { playerMap, leaderWarHits, doneWarIds, savedWars: 0 };
+        cache.players.forEach(p => {
+            if (p && p.id != null) playerMap[String(p.id)] = p;
+        });
+        const hits = cache.leaderWarHits && typeof cache.leaderWarHits === 'object' ? cache.leaderWarHits : {};
+        Object.keys(hits).forEach(fid => {
+            const n = Number(hits[fid]);
+            if (Number.isFinite(n)) leaderWarHits[fid] = n;
+        });
+        cache.doneWarIds.forEach(id => doneWarIds.add(String(id)));
+        return { playerMap, leaderWarHits, doneWarIds, savedWars: doneWarIds.size };
+    }
+
+    function publishRecruitmentPlayers(playerMap, leaderWarHits, statusText) {
+        playerList = Object.values(playerMap).sort((a, b) => (b.warScore || 0) - (a.warScore || 0));
+        playerList.forEach(p => {
+            p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
+        });
+        applyFactionLabels(playerList);
+        const resultsSection = document.getElementById('recruitment-results-section');
+        if (resultsSection) resultsSection.style.display = '';
+        const step2 = document.getElementById('recruitment-step2-section');
+        if (step2) step2.style.display = '';
+        const detailsBtn = document.getElementById('recruitment-fetch-player-details');
+        if (detailsBtn) detailsBtn.disabled = playerList.length === 0;
+        if (statusText) setStatus('recruitment-step2-status', statusText);
+        if (recruitmentTableTimer) return;
+        recruitmentTableTimer = setTimeout(() => {
+            recruitmentTableTimer = null;
+            if (typeof renderTable === 'function') renderTable();
+        }, 400);
+    }
+
+    function flushRecruitmentTable() {
+        if (recruitmentTableTimer) {
+            clearTimeout(recruitmentTableTimer);
+            recruitmentTableTimer = null;
+        }
+        if (typeof renderTable === 'function') renderTable();
+    }
+
+    function rememberFinishedWar(report, opts, warId) {
+        if (!report || !opts || !opts.doneWarIds || !opts.playerMap) return;
+        processOneWarReport(report, opts, warId);
+        opts.doneWarIds.add(String(warId));
+        saveRecruitmentBuildCache(opts.doneWarIds, opts.playerMap, opts.leaderWarHits);
+        let savedLabel = `${opts.doneWarIds.size} wars saved`;
+        if (opts.warsTracked && opts.warsTracked.length) {
+            let n = 0;
+            opts.warsTracked.forEach(w => {
+                if (opts.doneWarIds.has(String(w.warId))) n++;
+            });
+            savedLabel = `${n} of ${opts.warsTracked.length} wars saved`;
+        }
+        publishRecruitmentPlayers(
+            opts.playerMap,
+            opts.leaderWarHits,
+            `Found ${Object.keys(opts.playerMap).length} players · ${savedLabel}.`
+        );
+    }
+
+    /** Process a list of wars and merge into existing playerMap and leaderWarHits. Saves after each finished report. */
     async function processWarsIntoPlayerMap(apiKey, warsToProcess, opts, progressOpts) {
-        const { playerMap, leaderWarHits, winnerFilter, minScore, selectedRanks } = opts;
+        const { playerMap, leaderWarHits, doneWarIds } = opts;
         const total = warsToProcess.length;
         if (total === 0) return;
-
-        setProgress(true, 'Loading war reports…', `0 / ${total} wars`);
-
-        const batchFn = window.batchApiCallsWithRateLimit;
-        if (typeof batchFn !== 'function') {
-            for (let i = 0; i < total; i++) {
-                recruitmentProgressSmoothed(true, 'Loading war reports…', `${i + 1} / ${total} wars`, false);
-                try {
-                    const wid = warsToProcess[i].warId;
-                    const report = await fetchWarReport(apiKey, wid, {});
-                    processOneWarReport(report, opts, wid);
-                } catch (err) {
-                    console.warn('Recruitment: war report failed for ' + warsToProcess[i].warId, err);
-                }
-            }
-            recruitmentProgressSmoothed(true, 'Loading war reports…', `${total} / ${total} wars`, true);
+        if (!doneWarIds) opts.doneWarIds = new Set();
+        opts.warsTracked = warsToProcess;
+        const pending = warsToProcess.filter(w => !opts.doneWarIds.has(String(w.warId)));
+        const saved = total - pending.length;
+        if (!pending.length) {
+            publishRecruitmentPlayers(playerMap, leaderWarHits, `Found ${Object.keys(playerMap).length} players · ${saved} of ${total} wars saved.`);
+            flushRecruitmentTable();
             return;
         }
 
-        const requests = warsToProcess.map(w => ({
+        setProgress(true, 'Loading war reports…', saved
+            ? `${saved} already saved · 0 / ${pending.length} still to fetch`
+            : `0 / ${pending.length} wars`);
+
+        const batchFn = window.batchApiCallsWithRateLimit;
+        if (typeof batchFn !== 'function') {
+            for (let i = 0; i < pending.length; i++) {
+                const wid = pending[i].warId;
+                recruitmentProgressSmoothed(true, 'Loading war reports…', `${opts.doneWarIds.size} saved · ${i + 1} / ${pending.length} still to fetch`, false);
+                try {
+                    const report = await fetchWarReport(apiKey, wid, {});
+                    if (report) rememberFinishedWar(report, opts, wid);
+                } catch (err) {
+                    console.warn('Recruitment: war report failed for ' + wid, err);
+                }
+            }
+            flushRecruitmentTable();
+            recruitmentProgressSmoothed(true, 'Loading war reports…', `${opts.doneWarIds.size} of ${total} wars saved`, true);
+            return;
+        }
+
+        const requests = pending.map(w => ({
             url: `https://api.torn.com/v2/faction/${encodeURIComponent(w.warId)}/rankedwarreport?key=${encodeURIComponent(apiKey)}`,
             warId: w.warId
         }));
 
-        let lastBatchOk = 0;
-        const results = await batchFn(requests, {
+        await batchFn(requests, {
             progressMessage: null,
             progressDetails: null,
-            onProgress: (cur, tot, ok) => {
-                lastBatchOk = ok;
-                recruitmentProgressSmoothed(true, 'Loading war reports…', `${ok} ok · request ${cur} / ${tot}`, false);
+            onProgress: (cur, tot) => {
+                recruitmentProgressSmoothed(true, 'Loading war reports…', `${opts.doneWarIds.size} saved · request ${cur} / ${tot}`, false);
+            },
+            onSuccess: (data, request) => {
+                const report = normalizeRankedWarReport(data);
+                const wid = request && request.warId;
+                if (report && wid != null) rememberFinishedWar(report, opts, wid);
             }
         });
-        recruitmentProgressSmoothed(true, 'Loading war reports…', `${lastBatchOk} ok · ${total} / ${total} requests`, true);
-
-        for (let i = 0; i < (results && results.length) ? results.length : 0; i++) {
-            const r = results[i];
-            const report = (r && r.success && r.data) ? normalizeRankedWarReport(r.data) : null;
-            const wid = warsToProcess[i] && warsToProcess[i].warId;
-            processOneWarReport(report, opts, wid);
-        }
+        flushRecruitmentTable();
+        recruitmentProgressSmoothed(true, 'Loading war reports…', `${opts.doneWarIds.size} of ${total} wars saved`, true);
     }
 
     function setStatus(id, text) {
@@ -985,35 +1097,50 @@
                 return;
             }
 
+            if (recruitmentBuildRunning) {
+                setError('War reports are still loading. Players already found are in the list and saved in this browser.');
+                return;
+            }
             setError('');
             const winnerFilter = document.getElementById('recruitment-winner-filter')?.value || 'both';
             const minScore = getBuildMinScore();
             const selectedRanks = getSelectedRanks();
-
-            const playerMap = {};
-            const leaderWarHits = {};
+            const seeded = seedRecruitmentBuild();
             const progressMsg = document.getElementById('recruitment-progress-message');
             const progressDet = document.getElementById('recruitment-progress-details');
             const progressOpts = progressMsg && progressDet ? { progressMessage: progressMsg, progressDetails: progressDet } : {};
 
-            await processWarsIntoPlayerMap(apiKey, rankedWarsList, {
-                playerMap,
-                leaderWarHits,
-                winnerFilter,
-                minScore,
-                selectedRanks
-            }, progressOpts);
-
-            playerList = Object.values(playerMap).sort((a, b) => (b.warScore - a.warScore));
-            playerList.forEach(p => {
-                p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
-            });
-            applyFactionLabels(playerList);
-            saveSelections();
-            setProgress(false);
+            recruitmentBuildRunning = true;
+            try {
+                if (seeded.savedWars) {
+                    publishRecruitmentPlayers(seeded.playerMap, seeded.leaderWarHits, `Continuing from ${seeded.savedWars} saved wars.`);
+                    flushRecruitmentTable();
+                }
+                await processWarsIntoPlayerMap(apiKey, rankedWarsList, {
+                    playerMap: seeded.playerMap,
+                    leaderWarHits: seeded.leaderWarHits,
+                    doneWarIds: seeded.doneWarIds,
+                    winnerFilter,
+                    minScore,
+                    selectedRanks
+                }, progressOpts);
+                flushRecruitmentTable();
+                saveSelections();
+                setProgress(false);
+            } catch (e) {
+                flushRecruitmentTable();
+                setProgress(false);
+                setError((e && e.message) || 'War reports stopped early. Players already found are saved. Build again to continue.');
+                return;
+            } finally {
+                recruitmentBuildRunning = false;
+            }
             const resultsSection = document.getElementById('recruitment-results-section');
             if (resultsSection) resultsSection.style.display = '';
-            setStatus('recruitment-step2-status', `Found ${playerList.length} players.`);
+            const missed = rankedWarsList.filter(w => !seeded.doneWarIds.has(String(w.warId))).length;
+            setStatus('recruitment-step2-status', missed
+                ? `Found ${playerList.length} players. ${missed} wars still missing. Build again to continue.`
+                : `Found ${playerList.length} players.`);
             renderTable();
             const detailsBtn = document.getElementById('recruitment-fetch-player-details');
             if (detailsBtn) detailsBtn.disabled = playerList.length === 0;
@@ -1073,30 +1200,21 @@
                 return;
             }
 
-            const playerMap = {};
-            const leaderWarHits = {};
-            playerList.forEach(p => {
-                playerMap[p.id] = { ...p };
-                if (p.leaderWarHits != null) leaderWarHits[p.factionId] = p.leaderWarHits;
-            });
-
+            const seeded = seedRecruitmentBuild();
             const progressMsg = document.getElementById('recruitment-progress-message');
             const progressDet = document.getElementById('recruitment-progress-details');
             const progressOpts = progressMsg && progressDet ? { progressMessage: progressMsg, progressDetails: progressDet } : {};
             await processWarsIntoPlayerMap(apiKey, warsToProcess, {
-                playerMap,
-                leaderWarHits,
+                playerMap: seeded.playerMap,
+                leaderWarHits: seeded.leaderWarHits,
+                doneWarIds: seeded.doneWarIds,
                 winnerFilter,
                 minScore,
                 selectedRanks
             }, progressOpts);
 
             rankedWarsList = allWars.slice(0, newCount);
-            playerList = Object.values(playerMap).sort((a, b) => (b.warScore - a.warScore));
-            playerList.forEach(p => {
-                p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
-            });
-            applyFactionLabels(playerList);
+            flushRecruitmentTable();
 
             saveSelections();
             setProgress(false);
@@ -1120,13 +1238,7 @@
             const minScore = getBuildMinScore();
             const selectedRanks = getSelectedRanks();
 
-            const playerMap = {};
-            const leaderWarHits = {};
-            playerList.forEach(p => {
-                playerMap[p.id] = { ...p };
-                if (p.leaderWarHits != null) leaderWarHits[p.factionId] = p.leaderWarHits;
-            });
-
+            const seeded = seedRecruitmentBuild();
             setProgress(true, 'Fetching older wars by ID…', 'One request per war (slower).');
             const progressMsg = document.getElementById('recruitment-progress-message');
             const progressDet = document.getElementById('recruitment-progress-details');
@@ -1135,22 +1247,20 @@
             let added;
             try {
                 added = await fetchOlderWarsByWarId(apiKey, {
-                    playerMap,
-                    leaderWarHits,
+                    playerMap: seeded.playerMap,
+                    leaderWarHits: seeded.leaderWarHits,
+                    doneWarIds: seeded.doneWarIds,
                     winnerFilter,
                     minScore,
                     selectedRanks
                 }, progressOpts, warCountInput);
             } catch (e) {
-                setError(e.message || 'Failed to fetch older wars.');
+                flushRecruitmentTable();
+                setError((e && e.message) || 'Older wars stopped early. Players already found are saved.');
                 setProgress(false);
                 return;
             }
-            playerList = Object.values(playerMap).sort((a, b) => (b.warScore - a.warScore));
-            playerList.forEach(p => {
-                p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
-            });
-            applyFactionLabels(playerList);
+            flushRecruitmentTable();
             saveSelections();
             setProgress(false);
             setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
@@ -1253,6 +1363,18 @@
         });
 
         loadSelections();
+        const savedBuild = loadRecruitmentBuildCache();
+        if (savedBuild && savedBuild.players.length) {
+            playerList = savedBuild.players;
+            const resultsSection = document.getElementById('recruitment-results-section');
+            if (resultsSection) resultsSection.style.display = '';
+            const step2 = document.getElementById('recruitment-step2-section');
+            if (step2) step2.style.display = '';
+            setStatus('recruitment-step2-status', `Saved ${playerList.length} players from ${savedBuild.doneWarIds.length} wars. Build again to continue.`);
+            renderTable();
+            const detailsBtn = document.getElementById('recruitment-fetch-player-details');
+            if (detailsBtn) detailsBtn.disabled = playerList.length === 0;
+        }
 
         document.getElementById('recruitment-fetch-player-details')?.addEventListener('click', async () => {
             const apiKey = getApiKey();

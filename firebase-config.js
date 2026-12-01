@@ -129,7 +129,7 @@
     }
 
     /** Bump with version.json when shipping client updates. Stale tabs poll version.json and show a refresh banner. */
-    var APP_BUILD_VERSION = '20261201b';
+    var APP_BUILD_VERSION = '20261201c';
     window.APP_BUILD_VERSION = APP_BUILD_VERSION;
 
     function showAppUpdateBanner() {
