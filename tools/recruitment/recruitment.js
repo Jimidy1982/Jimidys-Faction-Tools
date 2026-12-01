@@ -1,13 +1,12 @@
 /**
  * Recruitment Tool: find potential recruits from recent ranked wars.
- * Uses v2 faction/warfareranked (game-wide), torndown.eu/facList.csv (rank, leader, respect), and v2 ranked war reports for player lists.
+ * Uses v2 faction/warfareranked (game-wide), Torn's daily faction snapshot (rank, leader, respect), and v2 ranked war reports for player lists.
  */
 (function () {
     'use strict';
 
-    const TORNDOWN_CACHE_KEY = 'recruitment_torndown_faclist_v5';
-    const TORNDOWN_CACHE_HOURS = 6;
-    const TORNDOWN_URL = 'https://torndown.eu/facList.csv';
+    const SNAPSHOT_CACHE_KEY = 'recruitment_faction_snapshot_v1';
+    const SNAPSHOT_CACHE_HOURS = 6;
 
     const STORAGE_KEYS = {
         warCount: 'recruitment_war_count',
@@ -208,68 +207,89 @@
         return out;
     }
 
-    /** Fetch torndown facList.csv; return map factionId -> { name, rank, leader, respect }. Use cache. */
-    async function fetchTorndownFacList() {
-        try {
-            const cached = localStorage.getItem(TORNDOWN_CACHE_KEY);
-            if (cached) {
-                const { data, at } = JSON.parse(cached);
-                if (Date.now() - at < TORNDOWN_CACHE_HOURS * 60 * 60 * 1000) return data;
-            }
-        } catch (e) { /* ignore */ }
+    const SNAPSHOT_RANK_NAMES = {
+        unranked: 'Unranked',
+        bronze: 'Bronze',
+        silver: 'Silver',
+        gold: 'Gold',
+        platinum: 'Platinum',
+        diamond: 'Diamond'
+    };
 
-        const res = await fetch(TORNDOWN_URL);
-        if (!res.ok) throw new Error('Torndown faction list failed: ' + res.status + ' (try again later)');
-        const text = await res.text();
+    /** Torn's daily faction snapshot. Leader names are filled later from war rosters. */
+    function factionMapFromSnapshotCsv(text) {
         const rows = parseCsv(text);
         const map = {};
         if (!rows.length) return map;
         const headers = Object.keys(rows[0]);
-        const getHeader = (patterns) => headers.find(h => patterns.some(p => new RegExp(p, 'i').test(String(h).trim())));
-        // torndown facList.csv: "ID","respect","name","leader","rank","division","leader_name",...
-        const idHeader = getHeader(['^id$', 'faction[_\\s]?id', 'factionid']) || headers[0];
-        const nameHeader = getHeader(['^name$', 'faction[_\\s]?name']) || 'name';
-        const rankHeader = getHeader(['^rank$', 'tier']) || 'rank';
-        const divisionHeader = getHeader(['^division$', 'div', 'rank[_\\s]?division', 'tier[_\\s]?div']);
-        const respectHeader = getHeader(['respect', '^rep$']) || 'respect';
-        // Exact names: a loose /leader/ match also hits leader_name, co_leader, and leader_last_action.
-        const leaderIdHeader = csvColumn(headers, 'leader');
-        const leaderNameHeader = csvColumn(headers, 'leader_name');
-        const coLeaderIdHeader = csvColumn(headers, 'co_leader');
-        const coLeaderNameHeader = csvColumn(headers, 'co_leader_name');
-
+        const idHeader = csvColumn(headers, 'id');
+        const nameHeader = csvColumn(headers, 'name');
+        const respectHeader = csvColumn(headers, 'respect');
+        const rankHeader = csvColumn(headers, 'rank');
+        const leaderIdHeader = csvColumn(headers, 'leader_id');
+        const coLeaderIdHeader = csvColumn(headers, 'co_leader_id');
+        if (!idHeader) return map;
         rows.forEach(row => {
-            const rawId = row[idHeader];
-            const id = String(rawId != null ? rawId : '').trim();
-            if (!id) return;
-            let rankStr = String(row[rankHeader] != null ? row[rankHeader] : '').trim();
-            if (divisionHeader) {
-                const divStr = String(row[divisionHeader] != null ? row[divisionHeader] : '').trim();
-                if (divStr && divStr !== '0') {
-                    rankStr = rankStr ? `${rankStr} ${divStr}` : divStr;
-                }
-            }
-            const leaderCell = cellText(row, leaderIdHeader);
-            const leaderId = factionPersonId(leaderCell);
-            const leaderName = cellText(row, leaderNameHeader) || (leaderId ? '' : leaderCell);
-            const coCell = cellText(row, coLeaderIdHeader);
-            const coLeaderId = factionPersonId(coCell);
-            const coLeaderName = cellText(row, coLeaderNameHeader) || (coLeaderId ? '' : coCell);
+            const id = cellText(row, idHeader);
+            if (!id || id === '0') return;
+            const rankRaw = cellText(row, rankHeader);
             map[id] = {
-                name: String(row[nameHeader] != null ? row[nameHeader] : '').trim(),
-                rank: rankStr,
-                leader: leaderName,
-                leaderId,
-                coLeader: coLeaderName,
-                coLeaderId,
-                respect: String(row[respectHeader] != null ? row[respectHeader] : '').trim()
+                name: cellText(row, nameHeader),
+                rank: SNAPSHOT_RANK_NAMES[rankRaw.toLowerCase()] || rankRaw,
+                leader: '',
+                leaderId: factionPersonId(cellText(row, leaderIdHeader)),
+                coLeader: '',
+                coLeaderId: factionPersonId(cellText(row, coLeaderIdHeader)),
+                respect: cellText(row, respectHeader)
             };
         });
+        return map;
+    }
 
+    /**
+     * Daily faction list from Torn (leader id, co-leader id, respect, rank).
+     * torndown.eu/facList.csv stopped updating on 30 Sep 2026.
+     */
+    async function fetchFactionSnapshot(apiKey) {
         try {
-            localStorage.setItem(TORNDOWN_CACHE_KEY, JSON.stringify({ data: map, at: Date.now() }));
+            const cached = localStorage.getItem(SNAPSHOT_CACHE_KEY);
+            if (cached) {
+                const { data, at } = JSON.parse(cached);
+                if (data && Date.now() - at < SNAPSHOT_CACHE_HOURS * 60 * 60 * 1000) return data;
+            }
+        } catch (e) { /* ignore */ }
+
+        const url = `https://api.torn.com/v2/faction/snapshot?key=${encodeURIComponent(apiKey)}`;
+        const fetchUrl = typeof window.getTornApiFetchUrl === 'function' ? window.getTornApiFetchUrl(url) : url;
+        const res = await fetch(fetchUrl);
+        const text = await res.text();
+        const trimmed = text.replace(/^\uFEFF/, '').trim();
+        if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            let data = null;
+            try { data = JSON.parse(trimmed); } catch (e) { /* not JSON */ }
+            const err = tornErrorMessage(data);
+            if (err) throw new Error(err);
+            throw new Error(res.ok ? 'Faction snapshot was not a CSV.' : 'Faction snapshot failed: ' + res.status);
+        }
+        if (!res.ok) throw new Error('Faction snapshot failed: ' + res.status);
+        const map = factionMapFromSnapshotCsv(trimmed);
+        if (!Object.keys(map).length) throw new Error('Faction snapshot was empty.');
+        try {
+            localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ data: map, at: Date.now() }));
         } catch (e) { /* ignore */ }
         return map;
+    }
+
+    /** Copy current snapshot labels onto player rows. Leader name is filled once a war roster includes them. */
+    function applyFactionLabels(players) {
+        players.forEach(p => {
+            const info = factionMap[String(p.factionId)];
+            if (!info) return;
+            if (info.name) p.factionName = info.name;
+            if (info.rank) p.factionRank = info.rank;
+            if (info.respect != null && info.respect !== '') p.respect = String(info.respect);
+            p.leader = info.leader || info.leaderId || '—';
+        });
     }
 
     function tornErrorMessage(data) {
@@ -404,8 +424,8 @@
     }
 
     /**
-     * War-report members have no position. Leader / co-leader come from torndown
-     * (id, then name). A position label is only a fallback if a report ever includes one.
+     * War-report members have no position. Leader / co-leader ids come from Torn's
+     * daily snapshot. A position label is only a fallback if a report ever includes one.
      */
     function getRankedWarMemberPosition(m) {
         if (!m || typeof m !== 'object') return '';
@@ -527,14 +547,18 @@
                 const pid = rawId != null ? String(rawId).trim() : '';
                 if (!pid || pid === 'undefined' || !/^\d+$/.test(pid)) continue;
                 const score = parseFloat(m.score || m.points || 0) || 0;
-                if (score < opts.minScore) continue;
                 const attacks = parseInt(m.attacks || 0, 10) || 0;
                 const level = parseInt(m.level || 0, 10) || 0;
                 const name = (m.name || '').trim() || pid;
+                if (facInfo) {
+                    if (facInfo.leaderId && pid === String(facInfo.leaderId)) facInfo.leader = name;
+                    if (facInfo.coLeaderId && pid === String(facInfo.coLeaderId)) facInfo.coLeader = name;
+                }
                 const role = memberLeadership(pid, name, getRankedWarMemberPosition(m), facInfo);
                 if (role.isLeader) {
                     leaderWarHits[fid] = (leaderWarHits[fid] || 0) + attacks;
                 }
+                if (score < opts.minScore) continue;
                 if (!playerMap[pid]) {
                     playerMap[pid] = {
                         id: pid,
@@ -920,17 +944,17 @@
                 const count = Math.max(1, Math.min(500, parseInt(document.getElementById('recruitment-war-count')?.value || '100', 10)));
                 const [wars, facList] = await Promise.all([
                     fetchTornRankedWars(apiKey, count),
-                    fetchTorndownFacList()
+                    fetchFactionSnapshot(apiKey)
                 ]);
                 rankedWarsList = wars.slice(0, count);
                 quickListTotal = wars.length;
                 factionMap = facList;
                 if (!rankedWarsList.length) {
                     setError('Torn returned no finished ranked wars.');
-                    setStatus('recruitment-step1-status', `Loaded 0 wars and ${Object.keys(factionMap).length} factions (torndown).`);
+                    setStatus('recruitment-step1-status', `Loaded 0 wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
                 } else {
                     setError('');
-                    setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (torndown).`);
+                    setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
                 }
                 setProgress(false);
                 renderRankCheckboxes();
@@ -984,6 +1008,7 @@
             playerList.forEach(p => {
                 p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
             });
+            applyFactionLabels(playerList);
             saveSelections();
             setProgress(false);
             const resultsSection = document.getElementById('recruitment-results-section');
@@ -1071,10 +1096,11 @@
             playerList.forEach(p => {
                 p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
             });
+            applyFactionLabels(playerList);
 
             saveSelections();
             setProgress(false);
-            setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (torndown).`);
+            setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
             updateFetchMoreAndOlderButtons();
             setStatus('recruitment-step2-status', `Found ${playerList.length} players (${rankedWarsList.length} wars).`);
             renderTable();
@@ -1124,9 +1150,10 @@
             playerList.forEach(p => {
                 p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
             });
+            applyFactionLabels(playerList);
             saveSelections();
             setProgress(false);
-            setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (torndown).`);
+            setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
             updateFetchMoreAndOlderButtons();
             setStatus('recruitment-step2-status', added > 0
                 ? `Added ${added} older war(s). ${playerList.length} players (${rankedWarsList.length} wars).`

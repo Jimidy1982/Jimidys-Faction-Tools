@@ -1,6 +1,6 @@
 <div class="container">
     <h1>Recruitment Tool</h1>
-    <p class="recruitment-intro">Find potential recruits from recent ranked wars. Uses game-wide war data and <a href="https://torndown.eu/facList.csv" target="_blank" rel="noopener">torndown.eu</a> faction list (rank, leader, respect) to minimise API calls.</p>
+    <p class="recruitment-intro">Find potential recruits from recent ranked wars. Rank, leader, and respect come from Torn's daily faction snapshot.</p>
 
     <div id="recruitment-tool-container">
         <!-- Step 1: Fetch wars + faction list -->
@@ -21,7 +21,7 @@
             <h2 id="recruitment-step2-heading" style="color: var(--accent-color); margin-bottom: 10px;">Step 2 – Filters</h2>
             <div class="recruitment-filters">
                 <div class="recruitment-filter-group">
-                    <span class="recruitment-filter-label">Faction rank (torndown)</span>
+                    <span class="recruitment-filter-label">Faction rank</span>
                     <div id="recruitment-rank-checkboxes" class="recruitment-checkbox-group"></div>
                 </div>
                 <div class="recruitment-filter-group">
@@ -44,7 +44,7 @@
                             <span>Exclude co-leaders</span>
                         </label>
                     </div>
-                    <span class="recruitment-hint" style="display: block; margin-top: 6px;" title="Matched by player id from the torndown faction list, then by name. A faction with no listed leader or co-leader is left as-is.">Matched from the torndown faction list (leader and co-leader).</span>
+                    <span class="recruitment-hint" style="display: block; margin-top: 6px;" title="Leader and co-leader ids come from Torn's daily faction snapshot. Names are taken from the war roster when that player appears in it.">Matched from Torn's daily faction snapshot.</span>
                 </div>
                 <div class="recruitment-filter-group">
                     <button type="button" id="recruitment-build-list" class="btn">Build Player List</button>

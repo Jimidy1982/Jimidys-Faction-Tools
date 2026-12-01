@@ -1,4 +1,4 @@
 {
-  "build": "20261201a",
+  "build": "20261201b",
   "note": "Bump build when shipping client changes; app polls this file to prompt users on stale tabs."
 }
