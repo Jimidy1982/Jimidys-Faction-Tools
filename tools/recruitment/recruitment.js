@@ -316,18 +316,46 @@
         return map;
     }
 
+    function listedWarId(w, fallbackId) {
+        if (!w || typeof w !== 'object') return '';
+        const raw = w.id != null ? w.id : (w.war_id != null ? w.war_id : fallbackId);
+        const warId = String(raw != null ? raw : '').trim();
+        if (!warId || warId === 'undefined') return '';
+        return warId;
+    }
+
+    function listedWarTimes(w) {
+        const nested = w && w.war && typeof w.war === 'object' ? w.war : null;
+        const start = Number(nested && nested.start != null ? nested.start : w && w.start);
+        const end = Number(nested && nested.end != null ? nested.end : w && w.end);
+        const winner = nested && nested.winner != null ? nested.winner : (w && w.winner != null ? w.winner : null);
+        return {
+            start: Number.isFinite(start) ? start : 0,
+            end: Number.isFinite(end) ? end : 0,
+            winner
+        };
+    }
+
+    function isFinishedListedWar(times) {
+        const now = Math.floor(Date.now() / 1000);
+        if (times.end > 0 && times.end <= now) return true;
+        const winner = Number(times.winner);
+        if (Number.isFinite(winner) && winner > 0) return true;
+        const text = times.winner == null ? '' : String(times.winner).trim();
+        return text !== '' && text !== '0' && text !== 'null';
+    }
+
     function normalizeListedWar(w, fallbackId) {
         if (!w || typeof w !== 'object') return null;
-        const warId = String(w.id != null ? w.id : (w.war_id != null ? w.war_id : fallbackId || '')).trim();
-        if (!warId || warId === 'undefined') return null;
-        const nested = w.war && typeof w.war === 'object' ? w.war : null;
-        const war = {
-            start: nested && nested.start != null ? nested.start : (w.start || 0),
-            end: nested && nested.end != null ? nested.end : (w.end || 0),
-            winner: nested && nested.winner != null ? nested.winner : (w.winner != null ? w.winner : null)
+        const warId = listedWarId(w, fallbackId);
+        if (!warId) return null;
+        const times = listedWarTimes(w);
+        if (!isFinishedListedWar(times)) return null;
+        return {
+            warId,
+            factions: factionsToIdMap(w.factions),
+            war: { start: times.start, end: times.end, winner: times.winner }
         };
-        if (!(Number(war.end) > 0)) return null;
-        return { warId, factions: factionsToIdMap(w.factions), war };
     }
 
     /** v2 rankedwarreport is flat (end/winner on the report, factions as an array). */
@@ -346,46 +374,87 @@
         return { factions, war, start: report.start, end: report.end, winner: report.winner, id: report.id };
     }
 
+    let lastRankedWarFetchNote = '';
+    let lastRankedWarFetchStats = { skippedOngoing: 0, pages: 0, hasMore: false };
+
+    /** Oldest known timestamp on a listed war, used to ask Torn for the next older page. */
+    function listedWarPageTime(w) {
+        const times = listedWarTimes(w);
+        const vals = [times.start, times.end].filter(t => t > 0);
+        return vals.length ? Math.min.apply(null, vals) : 0;
+    }
+
     /**
-     * Game-wide finished wars. torn/?selections=rankedwars is closed and comes back empty;
-     * v2 faction/warfareranked is the replacement. `limit` is how many finished wars to return.
+     * Torn's ranked-war list is newest first and mixes in wars that have not ended.
+     * Each call returns at most 100. Walk backward until `limit` finished wars are kept.
      */
     async function fetchTornRankedWars(apiKey, limit) {
         const want = Math.max(1, Math.min(500, parseInt(limit, 10) || 100));
         const pageSize = 100;
+        const maxPages = 15;
         const out = [];
         const seen = new Set();
         let to = null;
+        let pages = 0;
+        let skippedOngoing = 0;
+        let hasMore = false;
+        let listEnded = false;
         const fn = window.fetchWithRateLimit;
+        lastRankedWarFetchNote = '';
 
-        while (out.length < want) {
-            const n = Math.min(pageSize, want - out.length);
-            let url = `https://api.torn.com/v2/faction/warfareranked?limit=${n}&key=${encodeURIComponent(apiKey)}`;
+        while (out.length < want && pages < maxPages) {
+            pages++;
+            let url = `https://api.torn.com/v2/faction/warfareranked?limit=${pageSize}&sort=DESC&key=${encodeURIComponent(apiKey)}`;
             if (to != null) url += `&to=${encodeURIComponent(to)}`;
+            setProgress(true, 'Fetching wars…', `Page ${pages}: ${out.length} finished, ${skippedOngoing} still in progress`);
             const data = fn ? await fn(url) : await fetch(url).then(r => r.json());
             const err = tornErrorMessage(data);
             if (err) throw new Error(err);
             const raw = (data && (data.warfareranked || data.rankedwars)) || [];
             const rawList = Array.isArray(raw)
                 ? raw
-                : Object.entries(raw).map(([id, w]) => Object.assign({}, w, { id: w && w.id != null ? w.id : id }));
-            const page = rawList.map(w => normalizeListedWar(w)).filter(Boolean);
-            let added = 0;
-            for (const w of page) {
-                if (seen.has(w.warId)) continue;
-                seen.add(w.warId);
-                out.push(w);
-                added++;
-                if (out.length >= want) break;
+                : Object.entries(raw).map(([id, w]) => Object.assign({}, w || {}, { id: w && w.id != null ? w.id : id }));
+            if (!rawList.length) break;
+
+            let newIds = 0;
+            rawList.forEach(w => {
+                const id = listedWarId(w);
+                if (id && seen.has(id)) return;
+                if (id) {
+                    seen.add(id);
+                    newIds++;
+                }
+                const parsed = normalizeListedWar(w);
+                if (!parsed) {
+                    skippedOngoing++;
+                    return;
+                }
+                if (out.length >= want) {
+                    hasMore = true;
+                    return;
+                }
+                out.push(parsed);
+            });
+
+            if (rawList.length < pageSize) {
+                listEnded = true;
+                break;
             }
-            if (!added || rawList.length < n) break;
-            const oldestEnd = Number(page[page.length - 1] && page[page.length - 1].war && page[page.length - 1].war.end) || 0;
-            if (!oldestEnd) break;
-            if (to != null && oldestEnd >= to) break;
-            to = oldestEnd;
+            const stamps = rawList.map(listedWarPageTime).filter(t => t > 0);
+            if (!stamps.length || newIds === 0) break;
+            const oldestTs = Math.min.apply(null, stamps);
+            let nextTo = oldestTs;
+            if (to != null && nextTo >= to) nextTo = oldestTs - 1;
+            if (to != null && nextTo >= to) break;
+            to = nextTo;
         }
 
-        out.sort((a, b) => (b.war.end || 0) - (a.war.end || 0));
+        if (!listEnded && out.length >= want) hasMore = true;
+        lastRankedWarFetchStats = { skippedOngoing, pages, hasMore };
+        if (!out.length && skippedOngoing) {
+            lastRankedWarFetchNote = `Read ${pages} page${pages === 1 ? '' : 's'} (${skippedOngoing} wars still in progress) and found no finished wars.`;
+        }
+        out.sort((a, b) => (b.war.end || b.war.start || 0) - (a.war.end || a.war.start || 0));
         return out;
     }
 
@@ -1059,14 +1128,16 @@
                     fetchFactionSnapshot(apiKey)
                 ]);
                 rankedWarsList = wars.slice(0, count);
-                quickListTotal = wars.length;
+                quickListTotal = lastRankedWarFetchStats.hasMore ? wars.length + 1 : wars.length;
                 factionMap = facList;
+                const skippedOngoing = lastRankedWarFetchStats.skippedOngoing;
+                const skippedNote = skippedOngoing ? ` Skipped ${skippedOngoing} still in progress.` : '';
                 if (!rankedWarsList.length) {
-                    setError('Torn returned no finished ranked wars.');
-                    setStatus('recruitment-step1-status', `Loaded 0 wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
+                    setError(lastRankedWarFetchNote || 'Torn returned no finished ranked wars.');
+                    setStatus('recruitment-step1-status', `Loaded 0 finished wars.${skippedNote} ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
                 } else {
                     setError('');
-                    setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} wars and ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
+                    setStatus('recruitment-step1-status', `Loaded ${rankedWarsList.length} finished wars.${skippedNote} ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
                 }
                 setProgress(false);
                 renderRankCheckboxes();
@@ -1093,7 +1164,9 @@
             const apiKey = getApiKey();
             if (!apiKey) { setError('Please enter your API key in the sidebar.'); return; }
             if (!rankedWarsList.length) {
-                setError(factionMap && Object.keys(factionMap).length ? 'Torn returned no finished wars. Fetch wars again.' : 'Run Step 1 first.');
+                setError(factionMap && Object.keys(factionMap).length
+                    ? (lastRankedWarFetchNote || 'Torn returned no finished wars. Fetch wars again.')
+                    : 'Run Step 1 first.');
                 return;
             }
 
@@ -1189,7 +1262,7 @@
                 setProgress(false);
                 return;
             }
-            quickListTotal = allWars.length;
+            quickListTotal = lastRankedWarFetchStats.hasMore ? allWars.length + 1 : allWars.length;
             const currentCount = rankedWarsList.length;
             const newCount = Math.min(currentCount + FETCH_MORE_INCREMENT, allWars.length);
             const warsToProcess = allWars.slice(currentCount, newCount);
