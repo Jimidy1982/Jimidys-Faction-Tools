@@ -72,34 +72,117 @@
         } catch (e) { /* ignore */ }
     }
 
-    /** Load battle stats from cache + FF Scouter (uncached only), apply to playerList, render. Runs after build list / fetch more / fetch older. */
-    async function ensureBattleStatsFetched() {
+    let battleStatsMemoryLoaded = false;
+    const battleStatsMemFf = {};
+    const battleStatsMemBs = {};
+    let battleStatsFlight = null;
+    let battleStatsQueued = false;
+    let battleStatsTimer = null;
+    let recruitmentDetailsRunning = false;
+
+    function statFor(map, id) {
+        if (!map || id == null) return undefined;
+        if (map[id] != null) return map[id];
+        const sid = String(id);
+        if (map[sid] != null) return map[sid];
+        const n = Number(id);
+        if (Number.isFinite(n) && map[n] != null) return map[n];
+        return undefined;
+    }
+
+    function loadBattleStatsMemory() {
+        if (battleStatsMemoryLoaded) return;
+        battleStatsMemoryLoaded = true;
+        const ids = playerList.map(p => p.id);
+        const got = getBattleStatsFromCache(ids);
+        Object.assign(battleStatsMemFf, got.ff || {});
+        Object.assign(battleStatsMemBs, got.bs || {});
+    }
+
+    function applyMemoryBattleStats(list) {
+        loadBattleStatsMemory();
+        (list || playerList).forEach(p => {
+            const ff = statFor(battleStatsMemFf, p.id);
+            const bs = statFor(battleStatsMemBs, p.id);
+            if (ff != null) p.ff = ff;
+            if (bs != null) p.bs = bs;
+        });
+    }
+
+    function rememberBattleStats(ff, bs) {
+        Object.assign(battleStatsMemFf, ff || {});
+        Object.assign(battleStatsMemBs, bs || {});
+        setBattleStatsCache(ff, bs);
+    }
+
+    function refreshDetailedEstStats() {
+        const tbody = document.getElementById('recruitment-detailed-table')?.querySelector('tbody');
+        if (!tbody) return;
+        const byId = {};
+        playerList.forEach(p => { byId[String(p.id)] = p; });
+        tbody.querySelectorAll('tr[data-player-id]').forEach(tr => {
+            const p = byId[tr.getAttribute('data-player-id')];
+            const cell = tr.querySelector('[data-est-stats]');
+            if (!cell) return;
+            cell.textContent = p && p.bs != null ? Number(p.bs).toLocaleString() : '—';
+        });
+    }
+
+    /** FFScouter for the players on screen, top of the table first. Each chunk redraws as it returns. */
+    function scheduleBattleStats() {
+        if (battleStatsTimer) clearTimeout(battleStatsTimer);
+        battleStatsTimer = setTimeout(() => {
+            battleStatsTimer = null;
+            if (battleStatsFlight) {
+                battleStatsQueued = true;
+                return;
+            }
+            battleStatsFlight = runBattleStats().finally(() => {
+                battleStatsFlight = null;
+                if (battleStatsQueued) {
+                    battleStatsQueued = false;
+                    scheduleBattleStats();
+                }
+            });
+        }, 400);
+    }
+
+    async function runBattleStats() {
         const apiKey = getApiKey();
         if (!apiKey || !playerList.length) return;
-        const ids = playerList.map(p => p.id).filter(id => id != null && String(id).trim() !== '' && /^\d+$/.test(String(id)));
-        if (ids.length === 0) return;
-        const { ff: cachedFf, bs: cachedBs, idsToFetch } = getBattleStatsFromCache(ids);
-        let ff = { ...cachedFf };
-        let bs = { ...cachedBs };
-        if (idsToFetch.length > 0) {
-            const fn = window.getFFAndBattleStatsForMembers;
-            if (typeof fn !== 'function') return;
-            setProgress(true, 'Fetching battle stats (FF Scouter)…', idsToFetch.length + ' players');
+        applyMemoryBattleStats(playerList);
+        const ids = getDisplayList()
+            .map(p => String(p.id))
+            .filter(id => /^\d+$/.test(id));
+        const idsToFetch = ids.filter(id => statFor(battleStatsMemBs, id) == null && statFor(battleStatsMemFf, id) == null);
+        if (typeof renderTable === 'function') renderTable();
+        refreshDetailedEstStats();
+        if (!idsToFetch.length) return;
+        const fn = window.getFFAndBattleStatsForMembers;
+        if (typeof fn !== 'function') return;
+        const ownProgress = !recruitmentBuildRunning && !recruitmentDetailsRunning;
+        const chunkSize = 200;
+        for (let i = 0; i < idsToFetch.length; i += chunkSize) {
+            const chunk = idsToFetch.slice(i, i + chunkSize);
+            if (ownProgress) {
+                setProgress(true, 'Fetching battle stats (FF Scouter)…', `${i} / ${idsToFetch.length}`);
+            }
             try {
-                const result = await fn(apiKey, idsToFetch);
-                if (result && result.ff) Object.assign(ff, result.ff);
-                if (result && result.bs) Object.assign(bs, result.bs);
-                setBattleStatsCache(result?.ff || {}, result?.bs || {});
+                const result = await fn(apiKey, chunk);
+                rememberBattleStats(result && result.ff, result && result.bs);
+                applyMemoryBattleStats(playerList);
+                if (typeof renderTable === 'function') renderTable();
+                refreshDetailedEstStats();
             } catch (e) {
                 setError((e.message || 'FF Scouter failed.') + ' Open API Settings from the Welcome panel to add a FFScouter key.');
+                break;
             }
-            setProgress(false);
         }
-        playerList.forEach(p => {
-            p.ff = ff[p.id] != null ? ff[p.id] : null;
-            p.bs = bs[p.id] != null ? bs[p.id] : null;
-        });
-        renderTable();
+        if (ownProgress) setProgress(false);
+    }
+
+    function ensureBattleStatsFetched() {
+        scheduleBattleStats();
     }
 
     /** Contacted storage: { playerId: timestamp }. Migrate from old array format. */
@@ -720,6 +803,8 @@
             p.leaderWarHits = leaderWarHits[p.factionId] != null ? leaderWarHits[p.factionId] : null;
         });
         applyFactionLabels(playerList);
+        applyMemoryBattleStats(playerList);
+        scheduleBattleStats();
         const resultsSection = document.getElementById('recruitment-results-section');
         if (resultsSection) resultsSection.style.display = '';
         const step2 = document.getElementById('recruitment-step2-section');
@@ -1131,7 +1216,7 @@
                 quickListTotal = lastRankedWarFetchStats.hasMore ? wars.length + 1 : wars.length;
                 factionMap = facList;
                 const skippedOngoing = lastRankedWarFetchStats.skippedOngoing;
-                const skippedNote = skippedOngoing ? ` Skipped ${skippedOngoing} still in progress.` : '';
+                const skippedNote = skippedOngoing ? ` Walked past ${skippedOngoing} still in progress; those are not in this list.` : '';
                 if (!rankedWarsList.length) {
                     setError(lastRankedWarFetchNote || 'Torn returned no finished ranked wars.');
                     setStatus('recruitment-step1-status', `Loaded 0 finished wars.${skippedNote} ${Object.keys(factionMap).length} factions (Torn daily snapshot).`);
@@ -1221,7 +1306,7 @@
             ensureBattleStatsFetched();
         });
 
-        /** Show only one of the three fetch buttons at a time; others are hidden. */
+        /** Fetch more stays on the quick list. Fetch older stays available once any wars are loaded. */
         function updateFetchButtonVisibility() {
             const fetchWarsBtnEl = document.getElementById('recruitment-fetch-wars');
             const fetchMoreBtn = document.getElementById('recruitment-fetch-more');
@@ -1231,9 +1316,9 @@
             const quickListExhausted = rankedWarsList.length >= quickListTotal;
             fetchWarsBtnEl.style.display = hasWars ? 'none' : '';
             fetchMoreBtn.style.display = hasWars && !quickListExhausted ? '' : 'none';
-            fetchOlderBtn.style.display = hasWars && quickListExhausted ? '' : 'none';
+            fetchOlderBtn.style.display = hasWars ? '' : 'none';
             fetchMoreBtn.disabled = false;
-            fetchOlderBtn.disabled = false;
+            fetchOlderBtn.disabled = !hasWars;
         }
 
         function updateFetchMoreAndOlderButtons() {
@@ -1355,6 +1440,7 @@
         function applyResultFiltersAndSave() {
             renderTable();
             saveSelections();
+            scheduleBattleStats();
         }
         document.getElementById('recruitment-filter-leader-hits-below')?.addEventListener('change', () => {
             updateResultFilterVisibility();
@@ -1444,7 +1530,9 @@
             const step2 = document.getElementById('recruitment-step2-section');
             if (step2) step2.style.display = '';
             setStatus('recruitment-step2-status', `Saved ${playerList.length} players from ${savedBuild.doneWarIds.length} wars. Build again to continue.`);
+            applyMemoryBattleStats(playerList);
             renderTable();
+            scheduleBattleStats();
             const detailsBtn = document.getElementById('recruitment-fetch-player-details');
             if (detailsBtn) detailsBtn.disabled = playerList.length === 0;
         }
@@ -1461,76 +1549,86 @@
             }
 
             setError('');
+            recruitmentDetailsRunning = true;
+            applyMemoryBattleStats(list);
+            scheduleBattleStats();
             setProgress(true, 'Fetching player details (personalstats)…', `0 / ${ids.length}`);
+
+            const tbody = document.getElementById('recruitment-detailed-table')?.querySelector('tbody');
+            const section = document.getElementById('recruitment-detailed-section');
+            const contactedMap = getContactedTimestamps();
+            const listById = {};
+            list.forEach(p => { listById[String(p.id)] = p; });
+            if (tbody && section) {
+                tbody.innerHTML = list.map(p => detailedPlayerRow(p, null, contactedMap)).join('');
+                section.style.display = 'block';
+            }
 
             const batchFn = window.batchApiCallsWithRateLimit;
             if (typeof batchFn !== 'function') {
+                recruitmentDetailsRunning = false;
                 setError('App batch API not available.');
                 setProgress(false);
                 return;
             }
 
             const requests = ids.map(id => ({
-                url: `https://api.torn.com/user/${id}?selections=personalstats&key=${apiKey}`
+                url: `https://api.torn.com/user/${id}?selections=personalstats&key=${apiKey}`,
+                playerId: id
             }));
 
-            let results;
             let lastDetailOk = 0;
             try {
-                results = await batchFn(requests, {
+                await batchFn(requests, {
                     progressMessage: null,
                     progressDetails: null,
                     onProgress: (cur, total, ok) => {
                         lastDetailOk = ok;
                         recruitmentProgressSmoothed(true, 'Fetching player details (personalstats)…', `${ok} ok · ${cur} / ${total}`, false);
+                    },
+                    onSuccess: (data, request) => {
+                        const id = request && request.playerId != null ? String(request.playerId) : '';
+                        const p = listById[id];
+                        if (!p || !tbody) return;
+                        const row = tbody.querySelector(`tr[data-player-id="${id}"]`);
+                        const html = detailedPlayerRow(p, data, contactedMap);
+                        if (row) row.outerHTML = html;
+                        else tbody.insertAdjacentHTML('beforeend', html);
                     }
                 });
             } catch (e) {
                 setError(e.message || 'Failed to fetch player details.');
+                recruitmentDetailsRunning = false;
                 setProgress(false);
                 return;
             }
 
+            recruitmentDetailsRunning = false;
             recruitmentProgressSmoothed(true, 'Fetching player details (personalstats)…', `${lastDetailOk} ok · ${ids.length} / ${ids.length}`, true);
-
-            const detailedStats = {};
-            const listById = {};
-            list.forEach(p => { listById[p.id] = p; });
-            for (let i = 0; i < ids.length; i++) {
-                const r = results && results[i];
-                if (r && r.success && r.data) detailedStats[ids[i]] = r.data;
-            }
-
-            const tbody = document.getElementById('recruitment-detailed-table')?.querySelector('tbody');
-            const section = document.getElementById('recruitment-detailed-section');
-            const contactedMap = getContactedTimestamps();
-            if (tbody && section) {
-                tbody.innerHTML = list.map(p => {
-                    const ps = detailedStats[p.id]?.personalstats || {};
-                    const warHits = ps.rankedwarhits != null ? ps.rankedwarhits : (p.warHits ?? 0);
-                    const estStats = p.bs != null ? Number(p.bs).toLocaleString() : '—';
-                    const networth = (ps.networth != null) ? Number(ps.networth).toLocaleString() : '—';
-                    const biggestHit = (ps.bestdamage != null) ? Number(ps.bestdamage).toLocaleString() : '—';
-                    const contacted = contactedMap[p.id] != null;
-                    const lastContactedText = formatLastContactedShort(contactedMap[p.id]);
-                    return `<tr>
-                        <td><input type="checkbox" class="recruitment-contacted-cb" data-player-id="${escapeHtml(p.id)}" disabled title="Checked when you have opened this player's profile" ${contacted ? ' checked' : ''}><a href="https://www.torn.com/profiles.php?XID=${escapeHtml(p.id)}" target="_blank" rel="noopener" class="recruitment-player-link" data-player-id="${escapeHtml(p.id)}" style="color: var(--accent-color); margin-left: 6px;"${window.toolsMemberLinkAttrs(p.name, p.id)}>${escapeHtml(window.toolsFormatMemberDisplayLabel({ name: p.name, id: p.id }, window.toolsGetShowMemberIdInBrackets()))}</a></td>
-                        <td>${escapeHtml(lastContactedText)}</td>
-                        <td>${escapeHtml(String(p.level))}</td>
-                        <td>${estStats}</td>
-                        <td>${Number(warHits).toLocaleString()}</td>
-                        <td>${(ps.energydrinkused != null) ? Number(ps.energydrinkused).toLocaleString() : '—'}</td>
-                        <td>${(ps.xantaken != null) ? Number(ps.xantaken).toLocaleString() : '—'}</td>
-                        <td>$${networth}</td>
-                        <td>${biggestHit}</td>
-                        <td>${(ps.refills != null) ? Number(ps.refills).toLocaleString() : '—'}</td>
-                    </tr>`;
-                }).join('');
-                section.style.display = 'block';
-                section.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
             setProgress(false);
         });
+    }
+
+    function detailedPlayerRow(p, data, contactedMap) {
+        const ps = (data && data.personalstats) || {};
+        const warHits = ps.rankedwarhits != null ? ps.rankedwarhits : (p.warHits ?? 0);
+        const estStats = p.bs != null ? Number(p.bs).toLocaleString() : '—';
+        const networth = (ps.networth != null) ? Number(ps.networth).toLocaleString() : '—';
+        const biggestHit = (ps.bestdamage != null) ? Number(ps.bestdamage).toLocaleString() : '—';
+        const contacted = contactedMap[p.id] != null;
+        const lastContactedText = formatLastContactedShort(contactedMap[p.id]);
+        return `<tr data-player-id="${escapeHtml(String(p.id))}">
+            <td><input type="checkbox" class="recruitment-contacted-cb" data-player-id="${escapeHtml(p.id)}" disabled title="Checked when you have opened this player's profile" ${contacted ? ' checked' : ''}><a href="https://www.torn.com/profiles.php?XID=${escapeHtml(p.id)}" target="_blank" rel="noopener" class="recruitment-player-link" data-player-id="${escapeHtml(p.id)}" style="color: var(--accent-color); margin-left: 6px;"${window.toolsMemberLinkAttrs(p.name, p.id)}>${escapeHtml(window.toolsFormatMemberDisplayLabel({ name: p.name, id: p.id }, window.toolsGetShowMemberIdInBrackets()))}</a></td>
+            <td>${escapeHtml(lastContactedText)}</td>
+            <td>${escapeHtml(String(p.level))}</td>
+            <td data-est-stats>${estStats}</td>
+            <td>${Number(warHits).toLocaleString()}</td>
+            <td>${(ps.energydrinkused != null) ? Number(ps.energydrinkused).toLocaleString() : '—'}</td>
+            <td>${(ps.xantaken != null) ? Number(ps.xantaken).toLocaleString() : '—'}</td>
+            <td>$${networth}</td>
+            <td>${biggestHit}</td>
+            <td>${(ps.refills != null) ? Number(ps.refills).toLocaleString() : '—'}</td>
+        </tr>`;
     }
 
     function renderTable() {
