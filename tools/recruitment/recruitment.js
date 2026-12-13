@@ -28,7 +28,7 @@
         sortDir: 'recruitment_sort_dir',
         clickedPlayers: 'recruitment_clicked_players',
         battleStatsCache: 'recruitment_battle_stats_cache',
-        buildCache: 'recruitment_build_cache_v1'
+        buildCache: 'recruitment_build_cache_v2'
     };
 
     const BATTLE_STATS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -302,6 +302,20 @@
         diamond: 'Diamond'
     };
 
+    /** "Gold III", "gold", or {before, after} from a war report. "0" from the snapshot is not a rank. */
+    function normalizeRankName(raw) {
+        if (raw && typeof raw === 'object') {
+            return normalizeRankName(raw.before || raw.name || raw.after || '');
+        }
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text || text === '0' || text === 'null' || text === '—') return '';
+        const lower = text.toLowerCase();
+        const head = lower.split(/[\s/_-]+/)[0];
+        const tier = SNAPSHOT_RANK_NAMES[lower] || SNAPSHOT_RANK_NAMES[head];
+        if (!tier) return '';
+        return tier + text.slice(head.length);
+    }
+
     /** Torn's daily faction snapshot. Leader names are filled later from war rosters. */
     function factionMapFromSnapshotCsv(text) {
         const rows = parseCsv(text);
@@ -372,7 +386,8 @@
             const info = factionMap[String(p.factionId)];
             if (!info) return;
             if (info.name) p.factionName = info.name;
-            if (info.rank) p.factionRank = info.rank;
+            const snapRank = normalizeRankName(info.rank);
+            if (snapRank && !normalizeRankName(p.factionRank)) p.factionRank = snapRank;
             if (info.respect != null && info.respect !== '') p.respect = String(info.respect);
             p.leader = info.leader || info.leaderId || '—';
         });
@@ -695,7 +710,8 @@
             if (winnerFilter === 'winners' && winnerId !== fid) continue;
             if (winnerFilter === 'losers' && winnerId === fid) continue;
             const facInfo = factionMap[fid];
-            if (selectedRanks.length && (!facInfo || !facInfo.rank || !rankMatchesSelected(facInfo.rank, selectedRanks))) continue;
+            const rankLabel = normalizeRankName(fac && fac.rank) || normalizeRankName(facInfo && facInfo.rank);
+            if (selectedRanks.length && !rankMatchesSelected(rankLabel, selectedRanks)) continue;
             const members = getMembersList(fac);
             for (const m of members) {
                 const rawId = m.id ?? m.user_id;
@@ -723,7 +739,7 @@
                         warScore: 0,
                         factionId: fid,
                         factionName: (facInfo && facInfo.name) || (fac.name || fid),
-                        factionRank: (facInfo && facInfo.rank) || '—',
+                        factionRank: rankLabel || '—',
                         respect: (facInfo && facInfo.respect) || '—',
                         leader: (facInfo && facInfo.leader) || '—',
                         rankId: rankId || null,
