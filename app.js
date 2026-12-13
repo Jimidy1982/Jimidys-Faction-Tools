@@ -831,13 +831,31 @@ document.addEventListener('DOMContentLoaded', () => {
         return null;
     }
     
-    // Parse Xanax sent event from events API (keep in sync with server parseIncomingXanaxEventHtml)
+    // Parse Xanax sent event from events API (keep in sync with server parseIncomingXanaxEventHtml).
+    // Torn writes exactly 1 as "some Xanax" and 2+ as "Nx Xanax".
     function parseXanaxEvent(eventText) {
         const s = String(eventText || '');
-        if (!s.includes('You were sent') || !/xanax/i.test(s)) return null;
-        const xanaxMatch = s.match(/You were sent (\d+)x Xanax from/i);
-        if (!xanaxMatch) return null;
-        const amount = parseInt(xanaxMatch[1], 10);
+        if (!/xanax/i.test(s)) return null;
+
+        let amount = null;
+        let shape = '';
+        const fromCount = s.match(/You were sent (\d+)x Xanax from/i);
+        if (fromCount) {
+            amount = parseInt(fromCount[1], 10);
+            shape = 'from';
+        } else if (/You were sent some Xanax from/i.test(s)) {
+            amount = 1;
+            shape = 'from';
+        } else if (!/you sent (?:\d+x|some) xanax/i.test(s.replace(/<[^>]+>/g, ' '))) {
+            const toYouCount = s.match(/sent (\d+)x Xanax to you/i);
+            if (toYouCount) {
+                amount = parseInt(toYouCount[1], 10);
+                shape = 'to-you';
+            } else if (/sent some Xanax to you/i.test(s)) {
+                amount = 1;
+                shape = 'to-you';
+            }
+        }
         if (!Number.isFinite(amount) || amount <= 0) return null;
 
         let playerId = null;
@@ -854,8 +872,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (!playerId) return null;
 
+        const qty = '(?:\\d+x|some)';
         let playerName = '';
-        const fromAnchor = s.match(/You were sent \d+x Xanax from\s*(?:<a\b[^>]*>)([\s\S]*?)<\/a>/i);
+        const anchorRe = shape === 'from'
+            ? new RegExp('You were sent ' + qty + ' Xanax from\\s*(?:<a\\b[^>]*>)([\\s\\S]*?)<\\/a>', 'i')
+            : new RegExp('<a\\b[^>]*>([\\s\\S]*?)<\\/a>\\s*sent ' + qty + ' Xanax to you', 'i');
+        const fromAnchor = s.match(anchorRe);
         if (fromAnchor) {
             playerName = String(fromAnchor[1] || '')
                 .replace(/<[^>]+>/g, ' ')
@@ -863,8 +885,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 .trim();
         }
         if (!playerName) {
-            const plain = s.match(/You were sent \d+x Xanax from\s+([^<\n][^<]{0,80})/i);
-            if (plain) playerName = String(plain[1] || '').trim();
+            const plainRe = shape === 'from'
+                ? new RegExp('You were sent ' + qty + ' Xanax from\\s+([^<\\n][^<]{0,80})', 'i')
+                : new RegExp('(?:^|>)\\s*([^<\\n]{1,80}?)\\s+sent ' + qty + ' Xanax to you', 'i');
+            const plain = s.match(plainRe);
+            if (plain) playerName = String(plain[1] || '').replace(/\s+/g, ' ').trim();
         }
         if (!playerName) playerName = 'Player ' + playerId;
 
@@ -1353,7 +1378,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const credits = [];
             for (const [eventId, event] of Object.entries(events)) {
                 if (!event || !event.event) continue;
-                if (!event.event.includes('You were sent') || !event.event.includes('Xanax')) continue;
+                if (!/xanax/i.test(event.event)) continue;
+                if (!/you were sent (?:\d+x|some) xanax from/i.test(event.event) && !/sent (?:\d+x|some) xanax to you/i.test(event.event)) continue;
                 const parsed = parseXanaxEvent(event.event);
                 if (!parsed || parsed.playerId !== userData.playerId) continue;
                 const ts = typeof event.timestamp === 'number' ? event.timestamp : parseInt(event.timestamp, 10);
@@ -1542,7 +1568,7 @@ document.addEventListener('DOMContentLoaded', () => {
             
             // Parse all Xanax events
             Object.values(events).forEach(event => {
-                if (event.event && event.event.includes('You were sent') && event.event.includes('Xanax')) {
+                if (event.event && /xanax/i.test(event.event) && (/you were sent (?:\d+x|some) xanax from/i.test(event.event) || /sent (?:\d+x|some) xanax to you/i.test(event.event))) {
                     const parsed = parseXanaxEvent(event.event);
                     if (parsed && playerIds.includes(parsed.playerId)) {
                         if (!xanaxByPlayer[parsed.playerId]) {
@@ -1899,7 +1925,44 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+
+    function openApiTermsModal() {
+        const overlay = document.getElementById('apiTermsModal');
+        if (!overlay) return;
+        overlay.style.display = 'flex';
+        overlay.setAttribute('aria-hidden', 'false');
+        const closeBtn = document.getElementById('apiTermsClose');
+        if (closeBtn) closeBtn.focus();
+    }
+
+    function closeApiTermsModal() {
+        const overlay = document.getElementById('apiTermsModal');
+        if (!overlay) return;
+        overlay.style.display = 'none';
+        overlay.setAttribute('aria-hidden', 'true');
+    }
+
+    function initApiTermsModal() {
+        document.addEventListener('click', function (e) {
+            const openBtn = e.target && e.target.closest ? e.target.closest('.api-key-terms-open') : null;
+            if (!openBtn) return;
+            e.preventDefault();
+            openApiTermsModal();
+        });
+        document.getElementById('apiTermsClose')?.addEventListener('click', closeApiTermsModal);
+        document.getElementById('apiTermsModal')?.addEventListener('click', function (e) {
+            if (e.target && e.target.id === 'apiTermsModal') closeApiTermsModal();
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key !== 'Escape') return;
+            const overlay = document.getElementById('apiTermsModal');
+            if (!overlay || overlay.getAttribute('aria-hidden') !== 'false') return;
+            closeApiTermsModal();
+        });
+    }
+
     initApiSettingsModal();
+    initApiTermsModal();
     
     // ==================== END VIP TRACKING SYSTEM ====================
     
@@ -4257,7 +4320,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const xanaxEvents = [];
             
             Object.values(events).forEach(event => {
-                if (event.event && event.event.includes('You were sent') && event.event.includes('Xanax')) {
+                if (event.event && /xanax/i.test(event.event) && (/you were sent (?:\d+x|some) xanax from/i.test(event.event) || /sent (?:\d+x|some) xanax to you/i.test(event.event))) {
                     const parsed = parseXanaxEvent(event.event);
                     if (parsed) {
                         xanaxEvents.push({

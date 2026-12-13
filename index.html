@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Jimidy's Faction Tools</title>
-    <link rel="stylesheet" href="styles/styles.css?v=20261120a">
+    <link rel="stylesheet" href="styles/styles.css?v=20261213e">
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon.svg">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon.svg">
@@ -14,7 +14,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-functions-compat.js"></script>
-    <script src="firebase-config.js?v=20261213d"></script>
+    <script src="firebase-config.js?v=20261213e"></script>
 </head>
 <body>
     <button class="mobile-nav-toggle" id="mobileNavToggle" aria-label="Toggle navigation menu">☰</button>
@@ -58,11 +58,12 @@
                         <span class="api-key-help" id="apiKeyHelp" role="button" tabindex="0" aria-label="API key help">
                             <span class="api-key-help-icon" aria-hidden="true">ⓘ</span>
                             <span class="api-key-help-tooltip">
-                                A limited key is recommended. Faction API permissions required for some tools.<br><br>
-                                Your key is stored only in your browser and is never sent to our servers. It is used only to request data from Torn and FFScouter.
+                                A limited key is recommended. Faction API permissions are required for some tools.<br><br>
+                                The key is saved in this browser. It is sent to our server to confirm who you are, and it is stored there if you turn on activity tracking. Open API terms for what data is saved and who can see it.
                             </span>
                         </span>
                         <button type="button" id="apiSettingsBtn" class="api-settings-btn" aria-label="Open API settings" title="API settings">API Settings</button>
+                        <button type="button" class="api-key-terms-open" id="apiTermsOpen">API terms</button>
                     </div>
                     <input type="text" id="globalApiKey" placeholder="16-character key" maxlength="16" pattern="[A-Za-z0-9]*" autocomplete="off" inputmode="text">
                 </li>
@@ -107,7 +108,7 @@
                 <button type="button" id="apiSettingsClose" class="app-modal-close" aria-label="Close">×</button>
             </div>
             <div class="app-modal-body api-settings-modal-body">
-                <p class="api-settings-intro">These settings are stored only in this browser. The Torn key is the same key used by the sidebar.</p>
+                <p class="api-settings-intro">These fields are saved in this browser. The Torn key is the same key as the sidebar. <button type="button" class="api-key-terms-open">API terms</button></p>
                 <div class="api-settings-field">
                     <label for="apiSettingsTornKey">Torn API Key</label>
                     <input type="text" id="apiSettingsTornKey" placeholder="16-character key" maxlength="16" pattern="[A-Za-z0-9]*" autocomplete="off" inputmode="text">
@@ -124,7 +125,7 @@
                 <div class="api-settings-field">
                     <label for="apiSettingsFfScouterKey">FFScouter API Key</label>
                     <input type="text" id="apiSettingsFfScouterKey" placeholder="Optional FFScouter key override" autocomplete="off">
-                    <p class="api-settings-help">Used for FFScouter estimates. If blank, tools use your Torn key as before.</p>
+                    <p class="api-settings-help">Used for FFScouter estimates. If blank, tools send your Torn key to <a href="https://ffscouter.com" target="_blank" rel="noopener noreferrer">FFScouter</a>.</p>
                 </div>
                 <div class="api-settings-field">
                     <label for="apiSettingsTornStatsKey">Torn Stats API Key</label>
@@ -143,6 +144,7 @@
         <p class="api-attribution">
             This tool uses the <a href="https://www.torn.com" target="_blank" rel="noopener noreferrer">Torn City</a> API. 
             <a href="https://wiki.torn.com/wiki/API" target="_blank" rel="noopener noreferrer">API Documentation</a>
+            · <button type="button" class="api-key-terms-open api-terms-footer-btn">API terms</button>
         </p>
         <p class="disclaimer">
             <em>Unofficial tool - Not affiliated with Torn City</em>
@@ -151,6 +153,63 @@
             Questions or feedback? <a href="#" id="contactProfileLink" target="_blank" rel="noopener noreferrer">Contact Jimidy on Torn</a>
         </p>
     </footer>
-    <script src="app.js?v=20261213d"></script>
+    <div id="apiTermsModal" class="app-modal-overlay api-terms-modal-overlay" aria-hidden="true" style="display: none;">
+        <div class="app-modal app-modal-api-terms" role="dialog" aria-labelledby="apiTermsTitle">
+            <div class="app-modal-header">
+                <h2 id="apiTermsTitle">API terms</h2>
+                <button type="button" id="apiTermsClose" class="app-modal-close" aria-label="Close">×</button>
+            </div>
+            <div class="app-modal-body api-terms-modal-body">
+                <p class="api-terms-lead">Torn requires this notice wherever you enter an API key.</p>
+                <div class="api-terms-table-wrap">
+                    <table class="api-terms-table">
+                        <caption>How Jimidy's Faction Tools uses your Torn API key and the data it returns</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Data storage<span>Will the data be stored for any purpose?</span></th>
+                                <th scope="col">Data sharing<span>Who can access the data besides you?</span></th>
+                                <th scope="col">Purpose of use<span>What is the stored data used for?</span></th>
+                                <th scope="col">Key storage &amp; sharing<span>Will the API key be stored, and who can access it?</span></th>
+                                <th scope="col">Key access level<span>What key access level is required?</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>
+                                    <strong>Only locally</strong> — most tool results stay in this browser.
+                                    <strong>Temporary — less than a day</strong> — a server check keeps your player id, name, and faction in memory for about 3 minutes.
+                                    <strong>7 days</strong> — if you turn on activity tracking, we save which member ids were online, then delete those samples.
+                                    <strong>Until removed</strong> — Chain Watch signups and settings, alliance roster, vault, and territory, racing results, and your VIP name, faction, and balance stay until you or an admin removes them.
+                                </td>
+                                <td>
+                                    <strong>Nobody</strong> — results that never leave this browser.
+                                    <strong>Faction</strong> — Chain Watch, for members of that faction. Watcher names can also be posted to a Discord channel a leader connects.
+                                    <strong>General public</strong> — activity samples, alliance pages, and racing leagues. Anyone who can open that page can see them.
+                                    <strong>Service owners</strong> — the site owner can read data stored on the server, including VIP and admin tools.
+                                </td>
+                                <td>
+                                    <strong>Public community tools</strong>
+                                    <strong>Competitive advantage</strong> — faction war, chain, recruitment, and activity tools for the factions that use them.
+                                    Data is not sold.
+                                </td>
+                                <td>
+                                    <strong>Stored locally / not shared</strong> — the key is saved in this browser.
+                                    It is sent to our server to confirm it belongs to you. That check does not save the key.
+                                    <strong>Stored on our server / used only for automation</strong> — only if you turn on activity tracking, so we can keep sampling that faction. Other players cannot read the key.
+                                    <strong>Shared with FFScouter</strong> — if you have not saved a separate FFScouter key, this Torn key is sent to <a href="https://ffscouter.com" target="_blank" rel="noopener noreferrer">FFScouter</a> for battle-stat estimates.
+                                </td>
+                                <td>
+                                    <strong>Limited</strong>
+                                    Faction API permissions are required for faction tools. A custom key needs the selections those tools call, such as profile, events, faction members, territory, and ranked wars. A full-access key is not required.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="api-terms-extra">A separate Torn Stats key (starts with TS_) is optional. It is saved only in this browser and sent to <a href="https://www.tornstats.com/" target="_blank" rel="noopener noreferrer">tornstats.com</a> when you import spies. Torn's own rules are on the <a href="https://www.torn.com/api.html#acceptable-usage" target="_blank" rel="noopener noreferrer">API acceptable usage</a> page.</p>
+            </div>
+        </div>
+    </div>
+    <script src="app.js?v=20261213e"></script>
 </body>
 </html> 

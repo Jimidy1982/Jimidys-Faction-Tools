@@ -3323,6 +3323,34 @@ nav a:hover::after {
     border-color: var(--accent-color);
 }
 
+.api-key-label-wrap .api-key-terms-open {
+    font-size: 0.75rem;
+}
+
+.api-key-label-wrap .api-key-terms-open,
+.api-settings-intro .api-key-terms-open,
+.api-terms-footer-btn {
+    display: inline;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent-color);
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.api-key-label-wrap .api-key-terms-open:hover,
+.api-key-label-wrap .api-key-terms-open:focus-visible,
+.api-settings-intro .api-key-terms-open:hover,
+.api-settings-intro .api-key-terms-open:focus-visible,
+.api-terms-footer-btn:hover,
+.api-terms-footer-btn:focus-visible {
+    color: #fff;
+}
+
 .welcome-box-wrapper {
     position: relative;
     margin-bottom: 12px;
@@ -5472,6 +5500,23 @@ th small {
 
 .app-modal.app-modal-api-settings {
     max-width: min(100%, 560px);
+    max-height: min(92vh, 900px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.app-modal.app-modal-api-terms {
+    max-width: min(100%, 980px);
+    max-height: min(92vh, 900px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.api-settings-modal-body,
+.api-terms-modal-body {
+    overflow-y: auto;
 }
 
 .api-settings-modal-body {
@@ -5528,6 +5573,86 @@ th small {
 
 .api-settings-status.is-error {
     color: #f44336;
+}
+
+.api-terms-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.api-terms-heading {
+    margin: 0;
+    color: var(--accent-color);
+    font-size: 0.95rem;
+}
+
+.api-terms-lead,
+.api-terms-extra {
+    margin: 0;
+    color: #b0b0b0;
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
+
+.api-terms-extra a,
+.api-settings-help a {
+    color: var(--accent-color);
+}
+
+.api-terms-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+}
+
+.api-terms-table {
+    width: 100%;
+    min-width: 720px;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    color: #ddd;
+}
+
+.api-terms-table caption {
+    caption-side: bottom;
+    padding: 8px 10px 4px;
+    text-align: left;
+    color: #9a9a9a;
+    font-size: 0.75rem;
+}
+
+.api-terms-table th,
+.api-terms-table td {
+    padding: 10px;
+    border: 1px solid #404040;
+    vertical-align: top;
+    text-align: left;
+}
+
+.api-terms-table th {
+    background: rgba(255, 215, 0, 0.08);
+    color: var(--accent-color);
+    font-weight: 700;
+}
+
+.api-terms-table th span {
+    display: block;
+    margin-top: 4px;
+    color: #b0b0b0;
+    font-size: 0.72rem;
+    font-weight: 500;
+}
+
+.api-terms-table td strong {
+    display: block;
+    margin-top: 0.65em;
+    color: #fff;
+}
+
+.api-terms-table td strong:first-child {
+    margin-top: 0;
 }
 
 .user-link:hover {
